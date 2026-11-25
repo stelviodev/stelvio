@@ -9,7 +9,7 @@ import pulumi_aws
 from stelvio import context
 from stelvio.aws.acm import AcmValidatedDomain, AcmValidatedDomainCustomizationDict
 from stelvio.aws.api_gateway.validators import url_domain, validate_domain_name
-from stelvio.component import Component
+from stelvio.component import Component, resource_name
 from stelvio.dns import DnsProviderNotConfiguredError
 from stelvio.provider import ProviderStore
 
@@ -117,7 +117,7 @@ class CloudFrontDistribution(
 
         # Create Origin Access Control for S3
         origin_access_control = pulumi_aws.cloudfront.OriginAccessControl(
-            context().prefix(f"{self.name}-oac"),
+            resource_name(self.name, limit=64, suffix="-oac"),
             **self._customizer(
                 "origin_access_control",
                 {},
