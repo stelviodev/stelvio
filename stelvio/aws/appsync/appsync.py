@@ -46,7 +46,13 @@ from stelvio.aws.function import (
     resolve_handler,
 )
 from stelvio.aws.permission import AwsPermission
-from stelvio.component import Component, link_config_creator, parse_config, resource_name
+from stelvio.component import (
+    Component,
+    ComponentRegistry,
+    link_config_creator,
+    parse_config,
+    resource_name,
+)
 from stelvio.dns import DnsProviderNotConfiguredError, Record
 from stelvio.link import LinkableMixin, LinkConfig
 from stelvio.provider import ProviderStore
@@ -100,6 +106,8 @@ class AppSync(Component[AppSyncResources, AppSyncCustomizationDict], LinkableMix
 
         self._config = parse_config(AppSyncConfig, config, opts)
         self._schema = read_schema_input(self._config.schema)
+        if self._config.domain_name is not None:
+            ComponentRegistry.claim_domain(self._config.domain_name, self)
 
         self._data_sources: dict[str, AppSyncDataSource] = {}
         self._resolvers: list[AppSyncResolver] = []

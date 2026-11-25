@@ -41,7 +41,13 @@ from stelvio.aws.function import (
     resolve_handler,
 )
 from stelvio.aws.permission import AwsPermission
-from stelvio.component import Component, link_config_creator, parse_config, resource_name
+from stelvio.component import (
+    Component,
+    ComponentRegistry,
+    link_config_creator,
+    parse_config,
+    resource_name,
+)
 from stelvio.link import LinkableMixin, LinkConfig
 from stelvio.provider import ProviderStore, aws_dns_suffix, aws_region_of
 
@@ -174,6 +180,9 @@ class HttpApi(
         self._default_auth = None
 
         self._config = parse_config(HttpApiConfig, config, opts)
+        # An ApiDomain passed as `domain` claimed its name itself; one ApiDomain serves many APIs.
+        if self._config.domain_name is not None:
+            ComponentRegistry.claim_domain(self._config.domain_name, self)
 
     @property
     def domain_name(self) -> str | None:

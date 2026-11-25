@@ -391,6 +391,10 @@ class BridgeableMixin(ABC):
 type ChildLabel = Callable[[str], str | None]
 
 
+# The components one ApiDomain can serve together; named, not imported: core imports no AWS.
+_API_DOMAIN_SHARERS = {"ApiDomain", "HttpApi", "WebsocketApi"}
+
+
 class ComponentRegistry:
     _instances: ClassVar[dict[type[Component], list[Component]]] = {}
     _registered_names: ClassVar[set[str]] = set()
@@ -427,10 +431,15 @@ class ComponentRegistry:
         """
         holder = cls._domains.setdefault(domain.lower().rstrip("."), owner)
         if holder is not owner:
+            kinds = {type(holder).__name__, type(owner).__name__}
+            hint = (
+                " To serve several APIs on one domain, pass one ApiDomain to each."
+                if kinds <= _API_DOMAIN_SHARERS
+                else ""
+            )
             raise ValueError(
                 f"Domain '{domain}' is already used by {type(holder).__name__} "
-                f"'{holder.name}'; {type(owner).__name__} '{owner.name}' can't use it too. "
-                "To serve several APIs on one domain, pass one ApiDomain to each."
+                f"'{holder.name}'; {type(owner).__name__} '{owner.name}' can't use it too.{hint}"
             )
 
     @classmethod

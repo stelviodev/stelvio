@@ -9,7 +9,7 @@ import pulumi_aws
 from stelvio import context
 from stelvio.aws.acm import AcmValidatedDomain, AcmValidatedDomainCustomizationDict
 from stelvio.aws.api_gateway.validators import url_domain, validate_domain_name
-from stelvio.component import Component, resource_name
+from stelvio.component import Component, ComponentRegistry, resource_name
 from stelvio.dns import DnsProviderNotConfiguredError
 from stelvio.provider import ProviderStore
 
@@ -97,6 +97,9 @@ class CloudFrontDistribution(
         # Truthy check: "" keeps meaning "no domain", e.g. `os.getenv("DOMAIN", "")`.
         if custom_domain:
             validate_domain_name(custom_domain, field_name="custom_domain", wildcard=True)
+            # A child's domain is its parent's, already claimed.
+            if parent is None:
+                ComponentRegistry.claim_domain(custom_domain, self)
         self.function_associations = function_associations or []
 
     def _create_resources(self) -> CloudFrontDistributionResources:
