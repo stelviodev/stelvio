@@ -333,6 +333,34 @@ def test_route_rejects_duplicate_origin():
         router.route("/files", bucket)
 
 
+@mark.parametrize(
+    ("kind", "make"),
+    [
+        ("Bucket", lambda: Bucket("assets")),
+        ("Function", lambda: Function("assets", handler="functions/simple.handler")),
+    ],
+)
+@mark.usefixtures("project_cwd")
+def test_route_rejects_a_bucket_or_function_another_router_routes(kind, make):
+    """Their origin owns one bucket policy or function URL, and AWS allows one of each."""
+    origin = make()
+    Router("web").route("/static", origin)
+
+    with raises(
+        ValueError,
+        match=rf"^{kind} 'assets' is already routed in Router 'web'; Router 'docs' can't route "
+        rf"it too\. A Bucket or Function can be an origin of one Router only\.$",
+    ):
+        Router("docs").route("/files", origin)
+
+
+def test_route_allows_an_api_in_two_routers():
+    api = RestApi("api")
+    Router("web").route("/api", api)
+
+    Router("docs").route("/api", api)
+
+
 def test_add_route_rejects_non_component_or_str():
     """Router._add_route enforces Component | str for component_or_url."""
     router = Router(name="test-router")
