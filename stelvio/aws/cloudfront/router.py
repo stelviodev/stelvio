@@ -122,6 +122,7 @@ class Router(Component[RouterResources, RouterCustomizationDict]):
         # Truthy check: "" keeps meaning "no domain", e.g. `os.getenv("DOMAIN", "")`.
         if custom_domain:
             validate_domain_name(custom_domain, field_name="custom_domain", wildcard=True)
+            ComponentRegistry.claim_domain(custom_domain, self)
 
     def _create_resources(self) -> RouterResources:
         # Create ACM Validated Domain if custom domain is provided

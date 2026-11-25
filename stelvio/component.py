@@ -402,6 +402,9 @@ class ComponentRegistry:
     # CLI child-line labels, keyed by the component's URN type leaf ("Vpc")
     _child_labels: ClassVar[dict[str, ChildLabel]] = {}
 
+    # Custom domains by lowercased name without the trailing dot, to their owner
+    _domains: ClassVar[dict[str, Component]] = {}
+
     @classmethod
     def add_instance(cls, instance: Component[Any, Any]) -> None:
         registered_name = instance.registry_name
@@ -414,6 +417,21 @@ class ComponentRegistry:
         if type(instance) not in cls._instances:
             cls._instances[type(instance)] = []
         cls._instances[type(instance)].append(instance)
+
+    @classmethod
+    def claim_domain(cls, domain: str, owner: Component[Any, Any]) -> None:
+        """Raise when another component already serves `domain`.
+
+        Two would fail mid-deploy (CloudFront's CNAMEAlreadyExists, API Gateway's domain
+        name conflict), after their certificates exist.
+        """
+        holder = cls._domains.setdefault(domain.lower().rstrip("."), owner)
+        if holder is not owner:
+            raise ValueError(
+                f"Domain '{domain}' is already used by {type(holder).__name__} "
+                f"'{holder.name}'; {type(owner).__name__} '{owner.name}' can't use it too. "
+                "To serve several APIs on one domain, pass one ApiDomain to each."
+            )
 
     @classmethod
     def register_default_link_creator[T: Component](
