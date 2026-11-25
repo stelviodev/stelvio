@@ -440,8 +440,8 @@ class AppSync(Component[AppSyncResources, AppSyncCustomizationDict], LinkableMix
     def _create_resources(self) -> AppSyncResources:
         prefix = context().prefix
 
-        auth_function, additional_auth_functions = self._create_auth_lambdas()
-        api_args = self._build_api_args(auth_function, additional_auth_functions)
+        auth_function = self._create_auth_lambda()
+        api_args = self._build_api_args(auth_function)
 
         graphql_api = appsync.GraphQLApi(
             prefix(self.name),
@@ -449,9 +449,7 @@ class AppSync(Component[AppSyncResources, AppSyncCustomizationDict], LinkableMix
             opts=self._resource_opts(),
         )
 
-        auth_permissions = self._create_auth_permissions(
-            graphql_api, auth_function, additional_auth_functions
-        )
+        auth_permissions = self._create_auth_permissions(graphql_api, auth_function)
         api_key_resource = self._create_api_key(graphql_api)
 
         none_data_source = appsync.DataSource(
@@ -474,9 +472,7 @@ class AppSync(Component[AppSyncResources, AppSyncCustomizationDict], LinkableMix
         self.register_outputs({"url": self._url(graphql_api)})
         return resources
 
-    def _build_api_args(
-        self, auth_function: Function | None, additional_auth_functions: dict[int, Function]
-    ) -> dict[str, Any]:
+    def _build_api_args(self, auth_function: Function | None) -> dict[str, Any]:
         api_args: dict[str, Any] = {
             "schema": self._schema,
             "authentication_type": _auth_type_string(self._config.auth),
@@ -496,39 +492,16 @@ class AppSync(Component[AppSyncResources, AppSyncCustomizationDict], LinkableMix
             )
 
         if self._config.additional_auth:
+            authorizer_arn = auth_function.resources.function.arn if auth_function else None
             api_args["additional_authentication_providers"] = [
-                _build_additional_auth_provider(
-                    auth,
-                    lambda_authorizer_arn=(
-                        additional_auth_functions[index].resources.function.arn
-                        if index in additional_auth_functions
-                        else None
-                    ),
-                )
-                for index, auth in enumerate(self._config.additional_auth)
+                _build_additional_auth_provider(auth, lambda_authorizer_arn=authorizer_arn)
+                for auth in self._config.additional_auth
             ]
 
         return api_args
 
-    def _create_auth_lambdas(self) -> tuple[Function | None, dict[int, Function]]:
-        auth_function: Function | None = None
-        additional_auth_functions: dict[int, Function] = {}
-
-        if isinstance(self._config.auth, LambdaAuth):
-            auth_function = self._create_auth_lambda(self._config.auth)
-
-        for index, auth in enumerate(self._config.additional_auth):
-            if isinstance(auth, LambdaAuth):
-                function = self._create_auth_lambda(auth, suffix=f"-additional-{index}")
-                additional_auth_functions[index] = function
-
-        return auth_function, additional_auth_functions
-
     def _create_auth_permissions(
-        self,
-        graphql_api: appsync.GraphQLApi,
-        auth_function: Function | None,
-        additional_auth_functions: dict[int, Function],
+        self, graphql_api: appsync.GraphQLApi, auth_function: Function | None
     ) -> list[lambda_.Permission]:
         auth_permissions: list[lambda_.Permission] = []
 
@@ -549,32 +522,26 @@ class AppSync(Component[AppSyncResources, AppSyncCustomizationDict], LinkableMix
             )
             auth_permissions.append(permission)
 
-        for index, function in additional_auth_functions.items():
-            permission = lambda_.Permission(
-                resource_name(f"{self.name}-auth-{index}-perm", limit=128),
-                **self._customizer(
-                    "auth_permissions",
-                    {},
-                    {
-                        "action": "lambda:InvokeFunction",
-                        "function": function.function_name,
-                        "principal": "appsync.amazonaws.com",
-                        "source_arn": graphql_api.arn,
-                    },
-                ),
-                opts=self._resource_opts(),
-            )
-            auth_permissions.append(permission)
-
         return auth_permissions
 
-    def _create_auth_lambda(self, auth: LambdaAuth, suffix: str = "") -> Function:
-        fn_name = f"{self.name}-authorizer{suffix}"
+    def _create_auth_lambda(self) -> Function | None:
+        # The auth-mode duplicate check allows one LambdaAuth across auth and additional_auth,
+        # so its names carry no list index: a reorder must not replace it.
+        auth = next(
+            (
+                a
+                for a in [self._config.auth, *self._config.additional_auth]
+                if isinstance(a, LambdaAuth)
+            ),
+            None,
+        )
+        if auth is None:
+            return None
         resolved = resolve_handler(auth.handler, auth.fn_opts)
         if isinstance(resolved, Function):
             return resolved
         return Function(
-            fn_name,
+            f"{self.name}-authorizer",
             resolved,
             tags=self.tags,
             customize=self._customize.get("auth_functions"),
