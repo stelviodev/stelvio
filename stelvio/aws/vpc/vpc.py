@@ -221,6 +221,8 @@ class Vpc(Component[VpcResources, VpcCustomizationDict]):
                 tags=self.tags,
                 opts=self._resource_opts(
                     provider=self._provider,
+                    # Associate the public route table before boot so the SSM agent
+                    # can reach AWS through the internet gateway.
                     depends_on=[
                         igw,
                         *route_tables_dict[SubnetType.PUBLIC],

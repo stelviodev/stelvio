@@ -841,6 +841,7 @@ Match User stlv-tunnel
     PermitTTY no
     MaxSessions 0
     AllowTcpForwarding local
+    AllowStreamLocalForwarding no
     PermitOpen any
     AllowAgentForwarding no
     X11Forwarding no

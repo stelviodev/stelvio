@@ -34,6 +34,7 @@ Match User {SSH_USER}
     PermitTTY no
     MaxSessions 0
     AllowTcpForwarding local
+    AllowStreamLocalForwarding no
     PermitOpen any
     AllowAgentForwarding no
     X11Forwarding no
@@ -188,6 +189,7 @@ def create_bastion(  # noqa: PLR0913  # explicit deployment ownership and networ
             },
             inject_tags=True,
         ),
+        # The SSM agent needs the role policy and security-group egress at first boot.
         opts=pulumi.ResourceOptions.merge(
             opts, pulumi.ResourceOptions(depends_on=[policy, egress], ignore_changes=["ami"])
         ),

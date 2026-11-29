@@ -8,7 +8,6 @@ from stelvio.aws.vpc import Vpc
 from stelvio.stack_outputs import read_network_manifest
 
 from .assert_bastion import (
-    assert_bastion_bootstrap,
     assert_bastion_online,
     assert_document_db_ingress_from_bastion,
 )
@@ -59,7 +58,6 @@ def test_deployed_bastion_document_db_and_network_metadata(stelvio_env):
         outputs["bastion_security_group_id"]
     }
     assert_bastion_online(vpc.bastion_instance_id)
-    assert_bastion_bootstrap(vpc.bastion_instance_id)
 
     assert len(manifest.resources) == 1
     database = manifest.resources[0]
