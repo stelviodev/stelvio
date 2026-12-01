@@ -127,6 +127,7 @@ STLV_TEST_AWS_PROFILE=<profile> uv run pytest tests/integration/ --integration -
 ```
 
 Never combine tier flags in one pytest run: it opens too many files and the run collapses.
+
 Don't interrupt after `[100%]` — teardown is still destroying stacks. Wait for the summary
 line.
 
