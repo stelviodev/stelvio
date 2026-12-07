@@ -64,6 +64,7 @@ from stelvio.aws.function.function import FunctionEnvVarsRegistry
 from stelvio.aws.permission import AwsPermission
 from stelvio.component import (
     Component,
+    ComponentRegistry,
     child_label,
     link_config_creator,
     parse_config,
@@ -136,6 +137,8 @@ class RestApi(Component[RestApiResources, RestApiCustomizationDict], LinkableMix
         self._config = parse_config(RestApiConfig, config, opts)
         self._validate_cors_for_rest_api()
         self._cors_env_vars = cors_env_vars(self._config.normalized_cors)
+        if self._config.domain_name is not None:
+            ComponentRegistry.claim_domain(self._config.domain_name, self)
 
     def _validate_cors_for_rest_api(self) -> None:
         """Validate CORS configuration for REST API v1 limitations.

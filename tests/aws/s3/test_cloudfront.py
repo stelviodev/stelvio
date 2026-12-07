@@ -9,7 +9,7 @@ from stelvio.aws.s3 import Bucket, S3StaticWebsite
 from stelvio.dns import DnsProviderNotConfiguredError
 
 from ...conftest import TP
-from ..conftest import assert_urn
+from ..conftest import assert_hash_truncated, assert_urn
 from ..pulumi_mocks import ACCOUNT_ID, DEFAULT_REGION, R, provider_urn, tid, tn
 
 pytestmark = pytest.mark.usefixtures("project_cwd")
@@ -254,6 +254,20 @@ def test_cloudfront_distribution_origin_access_control_config(
         "signingBehavior": "always",
         "signingProtocol": "sigv4",
     }
+
+
+def test_long_distribution_name_truncates_the_oac_name(pulumi_mocks, mock_s3_bucket):
+    """OAC names cap at 64; the Pulumi suffix takes 8 of them."""
+    distribution = CloudFrontDistribution(name="d" * 57, bucket=mock_s3_bucket)
+
+    @pulumi.runtime.test
+    def deploy():
+        return distribution.resources
+
+    deploy()
+
+    [oac] = pulumi_mocks.created(R.ORIGIN_ACCESS_CONTROL)
+    assert_hash_truncated(oac.name, 56, "-oac")
 
 
 def test_cloudfront_distribution_s3_bucket_policy_creation(

@@ -9,7 +9,7 @@ from pulumi import Output
 from stelvio import context
 from stelvio.aws.acm import AcmValidatedDomain
 from stelvio.aws.api_gateway.validators import validate_domain_name
-from stelvio.component import Component
+from stelvio.component import Component, ComponentRegistry
 from stelvio.dns import Dns, DnsProviderNotConfiguredError, Record
 from stelvio.provider import ProviderStore, aws_dns_suffix
 
@@ -81,6 +81,9 @@ class ApiDomain(Component[ApiDomainResources, ApiDomainCustomizationDict]):
                 "Use 'certificate_arn' for an existing ACM certificate, or "
                 "customize['certificate'] to configure certificate creation."
             )
+        # A child's domain is its parent API's `domain_name`, already claimed.
+        if parent is None:
+            ComponentRegistry.claim_domain(domain_name, self)
         self._domain_name = domain_name
         self._certificate_arn = certificate_arn
         self._registered_mappings = {}

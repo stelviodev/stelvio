@@ -22,7 +22,13 @@ from stelvio.aws.cognito.types import (
 )
 from stelvio.aws.function import Function
 from stelvio.aws.permission import AwsPermission
-from stelvio.component import Component, link_config_creator, parse_config, resource_name
+from stelvio.component import (
+    Component,
+    ComponentRegistry,
+    link_config_creator,
+    parse_config,
+    resource_name,
+)
 from stelvio.dns import DnsProviderNotConfiguredError, Record
 from stelvio.link import LinkableMixin, LinkConfig
 from stelvio.provider import ProviderStore
@@ -104,6 +110,9 @@ class UserPool(
             ProviderStore.aws(), "stelvio:aws:UserPool", name, tags=tags, customize=customize
         )
         self._config = parse_config(UserPoolConfig, config, opts)
+        # A domain without a dot is a Cognito prefix, not a domain anyone else could use.
+        if self._config.domain is not None and "." in self._config.domain:
+            ComponentRegistry.claim_domain(self._config.domain, self)
         self._clients: list[UserPoolClient] = []
         self._identity_providers: list[IdentityProvider] = []
 

@@ -302,24 +302,19 @@ def test_lambda_auth_with_existing_function_handler(pulumi_mocks, project_cwd):
 
 
 @mark.parametrize(
-    ("auth_kwargs", "fn_name"),
+    "auth_kwargs",
     [
-        ({"auth": LambdaAuth(handler="functions/simple.handler")}, "myapi-authorizer"),
-        (
-            {"additional_auth": [LambdaAuth(handler="functions/simple.handler")]},
-            "myapi-authorizer-additional-0",
-        ),
+        {"auth": LambdaAuth(handler="functions/simple.handler")},
+        {"additional_auth": [LambdaAuth(handler="functions/simple.handler")]},
     ],
     ids=["auth", "additional-auth"],
 )
-def test_auth_functions_customize_reaches_built_authorizer(
-    auth_kwargs, fn_name, pulumi_mocks, project_cwd
-):
+def test_auth_functions_customize_reaches_built_authorizer(auth_kwargs, pulumi_mocks, project_cwd):
     make_api(**auth_kwargs, customize={"auth_functions": {"function": {"memory_size": 1024}}})
 
     deploy_all()
 
-    pulumi_mocks.assert_res(fn_name, R.FUNCTION, {"memorySize": 1024}, partial=True)
+    pulumi_mocks.assert_res("myapi-authorizer", R.FUNCTION, {"memorySize": 1024}, partial=True)
 
 
 @mark.parametrize(
@@ -341,7 +336,7 @@ def test_auth_functions_customize_reaches_built_authorizer(
                 {
                     "authenticationType": AUTH_TYPE_LAMBDA,
                     "lambdaAuthorizerConfig": {
-                        "authorizerUri": authorizer_uri("myapi-authorizer-additional-0")
+                        "authorizerUri": authorizer_uri("myapi-authorizer")
                     },
                 }
             ],
@@ -402,6 +397,40 @@ def test_additional_auth_configuration(  # noqa: PLR0913
     )
     assert len(pulumi_mocks.created(R.APPSYNC_API_KEY)) == api_keys
     assert len(pulumi_mocks.created(R.FUNCTION)) == auth_fns
+
+
+def test_additional_lambda_authorizer_names_do_not_depend_on_its_position(
+    pulumi_mocks, project_cwd
+):
+    """Only one Lambda authorizer can exist, so a reorder of additional_auth keeps it."""
+    make_api(
+        auth="iam", additional_auth=[ApiKeyAuth(), LambdaAuth(handler="functions/simple.handler")]
+    )
+
+    deploy_all()
+
+    pulumi_mocks.assert_res("myapi-authorizer", R.FUNCTION, partial=True)
+    pulumi_mocks.assert_res(
+        "myapi-auth-perm",
+        R.LAMBDA_PERMISSION,
+        {
+            "action": "lambda:InvokeFunction",
+            "function": tn(f"{TP}myapi-authorizer"),
+            "principal": "appsync.amazonaws.com",
+            "sourceArn": f"arn:aws:appsync:{DEFAULT_REGION}:{ACCOUNT_ID}:apis/appsync-{API_ID}",
+        },
+    )
+    pulumi_mocks.assert_res_counts(
+        {
+            R.GRAPHQL_API: 1,
+            R.APPSYNC_DATA_SOURCE: 1,
+            R.APPSYNC_API_KEY: 1,
+            R.FUNCTION: 1,
+            R.ROLE: 1,
+            R.ROLE_POLICY_ATTACHMENT: 1,
+            R.LAMBDA_PERMISSION: 1,
+        }
+    )
 
 
 # --- Auth config validation ---
