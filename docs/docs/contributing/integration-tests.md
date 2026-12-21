@@ -3,7 +3,9 @@
 Integration tests deploy real AWS resources, assert against them with boto3, then destroy
 them. They need an AWS profile and take minutes. Unit tests prove we asked AWS for what we
 intended; these prove AWS accepted it and the thing works — see
-[Writing unit tests](unit-tests.md).
+[Writing unit tests](unit-tests.md). Beck's [Test Desiderata](https://testdesiderata.com/)
+apply as they do there, with a different trade: integration tests give up Fast, and partly
+Deterministic, to be Predictive.
 
 They're the release gate: every component has them, add them for what you add. CI runs them on
 manual dispatch only (`.github/workflows/integration-tests.yml`, Python 3.12–3.14), so nothing
