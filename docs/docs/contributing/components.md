@@ -197,7 +197,8 @@ Two kinds of properties belong on the class:
 
 `self.register_outputs({...})` keys show in the CLI after deploy. The bar is high: so far
 only URLs, `{"url": url}`, the one thing a user goes looking for. Most components skip the
-call.
+call. A key that starts with `_` stays out of the deploy summary and `stlv outputs`; Vpc and
+DocumentDb keep network metadata there, under `_stelvio_network`.
 
 ## Checklist
 

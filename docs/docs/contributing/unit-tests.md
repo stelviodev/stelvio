@@ -41,7 +41,7 @@ What a user can see:
 - **Created resources**: type, inputs, how they reference each other. Including resources
   `.resources` never exposes (`Route`, `RouteTableAssociation`): the test doesn't create
   them and Python can't reach them, but they land in the user's AWS account. Behavior, not
-  implementation; `assert_res_counts` is what keeps them guarded.
+  implementation. `assert_res` guards their inputs, `assert_res_counts` how many there are.
 - **Validation errors**: exception type and message.
 - **Public surface**: `.resources` and properties like `topic.arn`, where they resolve from a
   created resource. A property echoing config back is plumbing, skip it.
@@ -130,9 +130,12 @@ type tokens. `partial=True` compares only the keys you list; the full compare is
 the input you didn't mean to send, so prefer it. JSON-string inputs compare parsed,
 `json.loads(inputs["input"]) == payload`, never string to string.
 
-`assert_res_counts` seals the test: exact counts per type, anything undeclared fails. **Assert
-all the resources, not just the ones you're testing**, otherwise everything outside your three
-assertions is unguarded. `assert_no_res(*types)` is the negative form.
+`assert_res_counts` checks the exact count of every type, and a type you didn't list fails. List
+only the types created: a zero count fails too, and `assert_no_res(*types)` checks absence. The
+count catches the resource no other assertion names: an extra one the user pays for, or a missing
+one `.resources` never shows. Call it in one test per configuration that changes which resources
+exist (a Vpc with NAT, a Vpc without), or in one parametrized test over them, not in every test: a
+new resource should turn those few red, not the whole file.
 
 ## Parametrize what varies
 
