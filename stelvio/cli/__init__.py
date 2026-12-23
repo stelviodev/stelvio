@@ -1,6 +1,3 @@
-# Must be first - redirects gRPC C++ stderr
-import stelvio._suppress_grpc  # noqa: F401  # isort: skip
-
 import getpass
 import json
 import logging
@@ -71,12 +68,6 @@ file_handler.setFormatter(file_formatter)
 app_logger.addHandler(file_handler)
 
 logger = logging.getLogger(__name__)
-
-# Suppress gRPC and absl Python loggers
-# Note: Currently ineffective for C++ logs (see _suppress_grpc module), but may work
-# once grpc PR #39779 is released and _suppress_grpc workaround is removed
-logging.getLogger("grpc").setLevel(logging.ERROR)
-logging.getLogger("absl").setLevel(logging.ERROR)
 
 
 class CliExitCode(IntEnum):
