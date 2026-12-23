@@ -1,3 +1,6 @@
+# Must come before anything that imports pulumi
+import stelvio._suppress_grpc  # noqa: F401  # isort: skip
+
 from typing import Any
 
 from pulumi import Input, export
