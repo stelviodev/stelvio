@@ -158,17 +158,19 @@ stlv destroy staging --yes --stream
 
 ### unlock
 
-`stlv unlock [env]` - Unlocks state when a previous operation was interrupted. Defaults to personal environment if not provided.
+`stlv unlock [env]` - Uploads the state an interrupted command left on this machine, then releases the lock. Defaults to personal environment if not provided.
 
 ```bash
 stlv unlock
 stlv unlock staging
+stlv unlock staging --force
 ```
 
-Use this when:
+**Options:**
 
-- A previous deployment was interrupted (Ctrl+C, network issue, etc.)
-- You see "Stack is currently being updated" errors
+- `--force` - Release the lock even if the command ran on another machine. The state it kept there is lost.
+
+Run it when a command says "State is locked" and the command that holds the lock is no longer running. [When a deploy is interrupted](../concepts/state.md#when-a-deploy-is-interrupted) says where to run it and what to check afterwards.
 
 !!! warning
     Only run this if you're sure no other deployment is actually running. Running `unlock` while another deployment is active can cause state corruption.

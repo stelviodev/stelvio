@@ -16,32 +16,98 @@ stlv-state-{id}/
 
 ## Locking
 
-Stelvio locks state during operations that modify it: `deploy`, `refresh`, `destroy`, `state rm`, `state repair`.
+Stelvio locks state during operations that modify it: `deploy`, `dev` (while it deploys), `refresh`, `destroy`, `state rm`, `state repair`.
 
 If someone else is running one of these, you'll see:
 
 ```
 ✗ State is locked
-  Environment 'staging' is locked by 'deploy' since 2025-12-15 10:30:00
-```
+  Environment 'staging' is locked by 'deploy' since 2026-12-28 14:03:12 on annas-mbp in /Users/anna/shop
 
-If a command was interrupted (Ctrl+C, crash, network issue), the lock may remain:
-
-```bash
-stlv unlock
-stlv unlock staging
+  If it is no longer running, run this in the project folder it ran in:
+  stlv unlock staging
 ```
 
 !!! warning
-    Only unlock if you're certain no deployment is actually running.
+    Only unlock if you're certain the command is not running any more. Two deploys at the same time can corrupt the state.
 
-## Crash Recovery
+## When a deploy is interrupted
 
-Stelvio saves state to S3 continuously during operations - not just at the end. If a deployment crashes:
+While `deploy`, `dev`, `refresh` or `destroy` changes your infrastructure, Stelvio works on a copy of the state in `.stelvio/{id}/` in your project. It uploads the copy to S3 as resources finish, and once more at the end. It deletes the folder and releases the lock only after that last upload worked.
 
-1. Resources that completed are already saved
-2. Run `stlv unlock` to release the lock
-3. Run `stlv deploy` to continue where you left off
+If the last upload fails, the folder stays and the environment stays locked:
+
+```
+✗ Could not save the state of 'staging' to S3: ExpiredToken
+  It is kept in .stelvio/20261228135057-335c702b, and 'staging' stays locked.
+  Fix the cause, then on this machine: stlv unlock staging && stlv deploy staging
+```
+
+`stlv unlock` uploads the kept state and releases the lock. The next deploy continues from there.
+
+### What to do
+
+| What happened | What to run |
+| -- | -- |
+| Stelvio could not save the state (expired login, no network) | Fix the cause, then `stlv unlock staging` on the same machine |
+| You pressed `Ctrl+C` once | Nothing. Stelvio waits for the resources in progress, saves and unlocks |
+| You pressed `Ctrl+C` twice, or the command or machine crashed | `stlv unlock staging` on the same machine |
+| The command ran on another machine | `stlv unlock staging` on that machine, in the same project folder |
+| That machine is gone, such as a CI runner | `stlv unlock staging --force` on any machine |
+
+### If the machine is gone
+
+Without the folder, `stlv unlock` stops, because the folder may hold resources that the state in S3 doesn't have:
+
+```
+✗ The state of 'prod' may be on another machine
+  'deploy' ran on annas-mbp in /Users/anna/shop, and its folder
+  .stelvio/20261228135057-335c702b is not here.
+  Run 'stlv unlock prod' there. If that machine is gone: stlv unlock prod --force
+```
+
+With `--force`, Stelvio unlocks and continues with the last state it saved to S3. That is usually a few seconds old.
+
+### Resources that were being created
+
+If a command stops in the middle of creating a resource, AWS may finish creating it. Stelvio can't know, so `stlv unlock` names it:
+
+```
+✓ 'prod' unlocked. Its state was last saved at 2026-12-28 14:03:12.
+⚠ Was being created when the run stopped: orders (SQS Queue)
+  Check AWS. If it exists, delete it before you deploy, or you may get a second one.
+```
+
+`stlv refresh` does not find such a resource. It only updates resources that are already in the state, for example after someone changed one in the AWS console.
+
+### In CI
+
+A cancelled job is [stopped within seconds](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-cancellation), so it ends like a crash. The environment stays locked, and you run `stlv unlock prod --force`. Two settings make this rare and safer. For GitHub Actions:
+
+```yaml
+concurrency:
+  group: deploy-prod
+  cancel-in-progress: false   # a new push waits for the running deploy
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      # checkout, uv and AWS credentials
+      - run: uv run stlv deploy prod --yes
+      - uses: actions/upload-artifact@v7
+        if: ${{ failure() || cancelled() }}
+        with:
+          name: stelvio-state
+          path: .stelvio/2*/
+          include-hidden-files: true
+          if-no-files-found: ignore
+```
+
+The last step keeps the state folder of a deploy that could not save it. Download the artifact, put the folder back in `.stelvio/` of your project, and run `stlv unlock prod`.
+
+!!! warning
+    The state holds resource names, ARNs and settings of your app. Anyone who can download the artifact can read them. Don't use this step in a public repository.
 
 ## Renaming
 
@@ -71,4 +137,4 @@ See [Using CLI - state](../intro/using-cli.md#state) for `stlv state list`, `stl
 
 Stelvio stores encryption passphrases for state secrets in AWS Parameter Store at `/stlv/passphrase/{app}/{env}`, and bootstrap info (bucket name, version) at `/stlv/bootstrap`.
 
-During operations, Stelvio downloads state from S3 to a temporary folder `.stelvio/{id}/` in your project. This is cleaned up automatically when the command completes.
+During operations, Stelvio downloads state from S3 to a temporary folder `.stelvio/{id}/` in your project. Stelvio deletes it when the command completes, unless it holds [state that is not in S3 yet](#when-a-deploy-is-interrupted).

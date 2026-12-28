@@ -4,6 +4,9 @@ This module provides CommandRun, a context manager that handles the full lifecyc
 of CLI operations: loading the app, managing state (pull/push to S3), locking,
 and partial push for crash recovery.
 
+From when Pulumi starts until the last push works, the newest state is only in the work folder.
+A run that ends in between keeps the folder and the lock, and `stlv unlock` pushes that state.
+
 Command Behavior Summary:
     +--------------+------+------------+---------------------+
     | Command      | Lock | Push State | Snapshot            |
@@ -33,7 +36,10 @@ Partial Push Architecture:
          │                              │
     stop_partial_push() ─────────► exit loop
          │
-    push_state() ◄─── final guaranteed push
+    push_state() ◄─── final push; if it fails, the folder and the lock stay
+
+    Ctrl-C while Pulumi runs: the first one changes nothing here, Pulumi stops by itself and the
+    final push follows. The second ends the run without it.
 
     Safety: JSON validation, temp file copy (race fix), hash deduplication.
 """
