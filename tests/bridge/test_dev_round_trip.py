@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pulumi
-from pytest import fixture, mark, param
+from pytest import fixture, mark, param, raises
 
 from stelvio.aws.function import Function
 from stelvio.bridge.local import listener
@@ -132,3 +132,32 @@ def test_handler_gets_any_json_event(invoke, capsys, event):
 
     assert invoke(source, event) == {"got": event}
     assert "Traceback" not in capsys.readouterr().out
+
+
+@mark.parametrize(
+    ("body", "error_type", "message"),
+    [
+        param(
+            "raise LookupError('order 7 not found')",
+            "LookupError",
+            "order 7 not found",
+            id="exception",
+        ),
+        param("raise SystemExit(3)", "SystemExit", "3", id="exit"),
+        param(
+            "return {'at': datetime(2026, 1, 1)}",
+            "Runtime.MarshalError",
+            "Unable to marshal response: Object of type datetime is not JSON serializable",
+            id="result_is_not_json",
+        ),
+    ],
+)
+def test_failed_handler_fails_the_lambda(invoke, capsys, body, error_type, message):
+    source = f"from datetime import datetime\ndef main(event, context):\n    {body}\n"
+
+    with raises(Exception) as error:  # noqa: PT011  # the class is made from the handler's error
+        invoke(source, {"job": "nightly"})
+
+    # What Lambda reports as errorType and errorMessage
+    assert (type(error.value).__name__, str(error.value)) == (error_type, message)
+    assert message in capsys.readouterr().out

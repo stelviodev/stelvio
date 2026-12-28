@@ -29,7 +29,7 @@ APP_SEGMENT = channel_segment(APP_NAME)
 STAGE_SEGMENT = channel_segment(STAGE)
 
 WEBSOCKET_STALE_TIMEOUT = 240  # 4 minutes
-RESPONSE_WAIT_MAX = 25  # under API Gateway's 29 s integration timeout
+HTTP_RESPONSE_WAIT_MAX = 25  # under API Gateway's 29 s integration timeout
 
 # Global state for connection reuse (survives across warm container invocations)
 _event_loop = None
@@ -211,14 +211,54 @@ async def wait_for_response(
     return None
 
 
-def handler(event: dict, context: object) -> dict:
+class StlvDevError(Exception):
+    """Dev mode itself failed: `stlv dev` isn't running, or AppSync can't be reached."""
+
+
+class InvocationError(Exception):
+    """An invocation with no result: `error` for a caller that sees Lambda errors, `details`
+    for one that gets an HTTP response."""
+
+    def __init__(self, error: Exception, details: dict) -> None:
+        super().__init__(str(error))
+        self.error = error
+        self.details = details
+
+
+def _dev_failure(error: str, hint: str | None = None, **details: object) -> InvocationError:
+    if hint is None:
+        return InvocationError(StlvDevError(error), {"error": error, **details})
+    message = f"{error}. {hint}"
+    return InvocationError(StlvDevError(message), {"error": error, "hint": hint, **details})
+
+
+def _is_http_request(event: object) -> bool:
+    """Whether an API Gateway REST or HTTP API route or a Function URL sent the event."""
+    # A Lambda authorizer's event has the HTTP fields too, plus the ARN it decides on
+    if not isinstance(event, dict) or "methodArn" in event or "routeArn" in event:
+        return False
+    request_context = event.get("requestContext")
+    return "httpMethod" in event or (
+        isinstance(request_context, dict) and "http" in request_context
+    )
+
+
+def handler(event: object, context: object) -> object:
     """Lambda handler - manages event loop manually for connection reuse."""
     loop = get_or_create_loop()
-    return loop.run_until_complete(async_handler(event, context))
+    try:
+        return loop.run_until_complete(async_handler(event, context))
+    except InvocationError as failed:
+        # An HTTP client sees only what we return: a raise would hide the details behind the
+        # API's own 5xx. Every other caller needs the Lambda to fail, or it takes the message
+        # as processed: SQS deletes it, and no retry, DLQ or Step Functions Catch starts.
+        if _is_http_request(event):
+            return {"statusCode": 500, "body": json.dumps(failed.details)}
+        raise failed.error from failed.__cause__
 
 
-async def async_handler(event: dict, context: object) -> dict:  # noqa: PLR0911
-    """Async handler implementation."""
+async def async_handler(event: object, context: object) -> object:
+    """Run the invocation on the local dev server. Raises InvocationError when it failed."""
 
     # Track timing
     t_start = time.time()
@@ -230,10 +270,7 @@ async def async_handler(event: dict, context: object) -> dict:  # noqa: PLR0911
         ws, _reused = await get_or_create_connection()
         timings["connect"] = int((time.time() - t_connect_start) * 1000)
     except Exception as e:
-        return {
-            "statusCode": 500,
-            "body": json.dumps({"error": f"Failed to connect to AppSync: {e!s}"}),
-        }
+        raise _dev_failure(f"Failed to connect to AppSync: {e!s}") from e
 
     # Ensure subscribed
     t_subscribe_start = time.time()
@@ -242,7 +279,7 @@ async def async_handler(event: dict, context: object) -> dict:  # noqa: PLR0911
         _subscribe_time = int((time.time() - t_subscribe_start) * 1000)
     except Exception as e:
         _drop_connection()
-        return {"statusCode": 500, "body": json.dumps({"error": f"Failed to subscribe: {e!s}"})}
+        raise _dev_failure(f"Failed to subscribe: {e!s}") from e
 
     # Publish invocation to local dev server
     request_channel = f"/stelvio/{APP_SEGMENT}/{STAGE_SEGMENT}/in"
@@ -277,66 +314,56 @@ async def async_handler(event: dict, context: object) -> dict:  # noqa: PLR0911
         await publish_with_chunking(ws, request_channel, request_message, context.aws_request_id)
         timings["publish"] = int((time.time() - t_publish_start) * 1000)
     except Exception as e:
-        return {
-            "statusCode": 500,
-            "body": json.dumps(
-                {
-                    "error": f"Failed to publish to AppSync: {e!s}",
-                    "request_channel": request_channel,
-                    "request_message": request_message,
-                }
-            ),
-        }
+        raise _dev_failure(
+            f"Failed to publish to AppSync: {e!s}",
+            request_channel=request_channel,
+            request_message=request_message,
+        ) from e
 
     # Wait for response
     t_wait_start = time.time()
     try:
-        # The stub runs with the Function's timeout, capped: with `stlv dev` stopped the hint
-        # below must beat API Gateway's 29 s, and a cron/queue stub must not burn a long
-        # timeout per call. The 0.5 s left over returns the hint, not Lambda's "Task timed out".
-        timeout = min(context.get_remaining_time_in_millis() / 1000 - 0.5, RESPONSE_WAIT_MAX)
+        # The stub runs with the Function's timeout. The 0.5 s left over returns the hint below,
+        # not Lambda's "Task timed out".
+        timeout = context.get_remaining_time_in_millis() / 1000 - 0.5
+        # Capped for HTTP only: there the hint must beat API Gateway's 29 s. A queue or stream
+        # would redeliver the message of a slower handler while it still runs, again and again.
+        if _is_http_request(event):
+            timeout = min(timeout, HTTP_RESPONSE_WAIT_MAX)
         response = await wait_for_response(ws, context.aws_request_id, timeout=timeout)
         timings["wait"] = int((time.time() - t_wait_start) * 1000)
     except Exception as e:
-        return {
-            "statusCode": 500,
-            "body": json.dumps({"error": f"Error waiting for response: {e!s}"}),
-        }
+        raise _dev_failure(f"Error waiting for response: {e!s}") from e
 
     if response is None:
         _drop_connection()
         timings["total"] = int((time.time() - t_start) * 1000)
-        return {
-            "statusCode": 500,
-            "body": json.dumps(
-                {
-                    "error": f"Local dev server did not respond within {timeout:.1f} s",
-                    "hint": "Is 'stlv dev' running? If it is, the handler took longer than "
-                    f"the Function's timeout or the {RESPONSE_WAIT_MAX} s dev cap.",
-                    "timings": timings,
-                    "env": {
-                        "APP_NAME": APP_NAME,
-                        "STAGE": STAGE,
-                        "FUNCTION_NAME": FUNCTION_NAME,
-                        "ENDPOINT_ID": ENDPOINT_ID,
-                    },
-                }
-            ),
-        }
+        cap = f" or the {HTTP_RESPONSE_WAIT_MAX} s dev cap" if _is_http_request(event) else ""
+        raise _dev_failure(
+            f"Local dev server did not respond within {timeout:.1f} s",
+            hint="Is 'stlv dev' running? If it is, the handler took longer than "
+            f"the Function's timeout{cap}.",
+            timings=timings,
+            env={
+                "APP_NAME": APP_NAME,
+                "STAGE": STAGE,
+                "FUNCTION_NAME": FUNCTION_NAME,
+                "ENDPOINT_ID": ENDPOINT_ID,
+            },
+        )
 
     # Calculate total time
     timings["total"] = int((time.time() - t_start) * 1000)
 
     if response.get("success"):
         return response["result"]
-    # Error from local dev
-    return {
-        "statusCode": 500,
-        "body": json.dumps(
-            {
-                "error": response.get("error"),
-                "errorType": response.get("errorType"),
-                "stackTrace": response.get("stackTrace"),
-            }
-        ),
-    }
+    # Step Functions matches the class name, a REST API authorizer's 401 the exact message
+    error_class = type(str(response.get("errorType")), (Exception,), {})
+    raise InvocationError(
+        error_class(response.get("error")),
+        {
+            "error": response.get("error"),
+            "errorType": response.get("errorType"),
+            "stackTrace": response.get("stackTrace"),
+        },
+    )
