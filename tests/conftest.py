@@ -9,7 +9,11 @@ import pytest
 from pulumi import AssetArchive, StringAsset
 from pulumi.runtime import reset_options, set_mocks
 
-from stelvio.aws.function.function import FunctionEnvVarsRegistry, LinkPropertiesRegistry
+from stelvio.aws.function.function import (
+    FunctionEnvVarsRegistry,
+    LinkPropertiesRegistry,
+    _links_loop,
+)
 from stelvio.bridge.local.handlers import WebsocketHandlers
 from stelvio.bridge.remote.infrastructure import AppSyncResource
 from stelvio.command_run import _PRELOADED_APP_CONFIGS
@@ -83,6 +87,7 @@ def _event_loop(monkeypatch):
                 if not loop.is_closed() and not loop.is_running():
                     loop.close()
             asyncio.set_event_loop(None)
+            _links_loop.cache_clear()  # `stlv dev` keeps it for its life, and it is closed now
 
 
 @pytest.fixture(autouse=True)

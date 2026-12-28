@@ -16,7 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from contextvars import Context, copy_context
 from dataclasses import dataclass
-from functools import cached_property
+from functools import cache, cached_property
 from hashlib import sha256
 from pathlib import Path
 from types import ModuleType
@@ -399,9 +399,9 @@ class Function(
                 handler_name=handler_name,
             )
 
-        # Every failure needs a reply, or the stub waits the Function's whole timeout for one
         # `copy_context`: Pulumi keeps its settings there
         links, error = await _run_in_dev_worker(copy_context(), self._read_links)
+        # Every failure needs a reply, or the stub waits the Function's whole timeout for one
         if error is not None:
             return _error_result(error)
         new_environ, resources_code = links
@@ -420,7 +420,7 @@ class Function(
 
         with temporary_environment(new_environ, add_paths), _terminal_streams_restored():
             success, error, run_time = await _run_in_dev_worker(
-                Context(),  # its own, or what one call sets, such as decimal's, stays for the next
+                self._dev_context,
                 _import_and_run_handler,
                 self.config,
                 project_root,
@@ -438,6 +438,13 @@ class Function(
             handler_name=handler_name,
         )
 
+    @cached_property
+    def _dev_context(self) -> Context:
+        """The context variables of this Function's code, such as decimal's precision. One for all
+        its calls, as in a warm Lambda: an installed package sets them once, when it is imported.
+        Not shared, or they would change what other Functions do."""
+        return Context()
+
     def _read_links(
         self,
     ) -> tuple[tuple[dict[str, str], CodeType | None] | None, BaseException | None]:
@@ -448,9 +455,16 @@ class Function(
         async def read() -> tuple[dict[str, str], CodeType | None]:
             return await self._get_environment_for_bridge_event(), self._stlv_resources_code
 
+        reading = None
         try:
-            return asyncio.run(read()), None
+            # Not `asyncio.run`: it cancels every Output still running, and a link may keep one for
+            # the next call
+            loop = _links_loop()
+            reading = loop.create_task(read())
+            return loop.run_until_complete(reading), None
         except BaseException as e:
+            if reading is not None:
+                reading.cancel()  # a SystemExit leaves it waiting, to raise that in the next call
             return None, e
 
     async def _get_environment_for_bridge_event(self) -> dict[str, str]:
@@ -695,6 +709,12 @@ def _request_line(lambda_event: object) -> tuple[str, str]:
     return str(method), str(path)
 
 
+@cache
+def _links_loop() -> asyncio.AbstractEventLoop:
+    """The event loop the links are read on, for the dev worker thread only."""
+    return asyncio.new_event_loop()
+
+
 async def _run_in_dev_worker(call_context: Context, job: Callable, *args: object) -> tuple:
     return await asyncio.get_running_loop().run_in_executor(
         _DEV_HANDLER_EXECUTOR, call_context.run, job, *args
@@ -744,6 +764,11 @@ def _import_and_run_handler(
     return result, error, run_time
 
 
+# One for all calls: an installed package that did `from signal import signal` keeps the function
+# of the call that first imported it
+_handler_file_loads = threading.Event()
+
+
 @contextmanager
 def _signal_handlers_ignored() -> Generator[None, None, None]:
     """Let a handler file set its signal handlers, such as a graceful shutdown on SIGTERM, without
@@ -751,12 +776,10 @@ def _signal_handlers_ignored() -> Generator[None, None, None]:
     `stlv dev`."""
     set_handler = signal.signal
     set_loop_handler = asyncio.SelectorEventLoop.add_signal_handler
-    importing = True
 
-    # Both check by themselves whether they still ignore: a module that did
-    # `from signal import signal` during the import keeps this function
     def ignored() -> bool:
-        return importing and threading.current_thread() is not threading.main_thread()
+        on_main_thread = threading.current_thread() is threading.main_thread()
+        return _handler_file_loads.is_set() and not on_main_thread
 
     def signal_(signalnum: int, handler: object) -> object:
         return signal.getsignal(signalnum) if ignored() else set_handler(signalnum, handler)
@@ -767,12 +790,13 @@ def _signal_handlers_ignored() -> Generator[None, None, None]:
         if not ignored():
             set_loop_handler(loop, sig, callback, *args)
 
+    _handler_file_loads.set()
     signal.signal = signal_
     asyncio.SelectorEventLoop.add_signal_handler = add_signal_handler
     try:
         yield
     finally:
-        importing = False
+        _handler_file_loads.clear()
         signal.signal = set_handler
         asyncio.SelectorEventLoop.add_signal_handler = set_loop_handler
 

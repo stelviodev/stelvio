@@ -105,11 +105,11 @@ def dev(reset_global_state, monkeypatch, project_cwd):
 
     loop.run_until_complete(asyncio.wait_for(server_subscribed(), timeout=5))
 
-    def deploy(source, *, file="functions/job", **options):
+    def deploy(source, *, name="job", file="functions/job", **options):
         path = project_cwd / f"{file}.py"
         path.parent.mkdir(exist_ok=True)
         path.write_text(source)
-        function = Function("job", handler=f"{file}.main", **options)
+        function = Function(name, handler=f"{file}.main", **options)
 
         @pulumi.runtime.test
         def run():
@@ -629,16 +629,56 @@ def test_package_first_imported_by_a_handler_file_can_set_signals_later(
         signal.signal(signal.SIGTERM, before)
 
 
-def test_decimal_precision_of_one_call_does_not_reach_the_next(dev):
-    """Each Function is its own Lambda on AWS, and here they share one process."""
+def test_package_sets_signals_for_the_handler_file_in_every_call(
+    dev, tmp_path_factory, monkeypatch
+):
+    """`stlv dev` loads the package once and the handler file for each call."""
+    packages = tmp_path_factory.mktemp("site-packages")
+    (packages / "shutdown_hooks.py").write_text(
+        "from signal import SIGTERM, signal\ndef install():\n    signal(SIGTERM, print)\n"
+    )
+    monkeypatch.syspath_prepend(packages)
     dev.deploy(
-        "from decimal import Decimal, getcontext\n"
-        "def main(event, context):\n"
-        "    if event['round']:\n        getcontext().prec = 4\n"
-        "    return str(Decimal('1234.56') * 3)\n"
+        "import shutdown_hooks\nshutdown_hooks.install()\n"
+        "def main(event, context):\n    return event\n"
     )
 
-    assert [dev.call({"round": True}), dev.call({"round": False})] == ["3704", "3703.68"]
+    try:
+        assert [dev.call(n) for n in (1, 2, 3)] == [1, 2, 3]
+    finally:
+        sys.modules.pop("shutdown_hooks", None)
+
+
+def test_decimal_precision_of_one_function_does_not_reach_another(dev):
+    """Each Function is its own Lambda on AWS, and here they share one process."""
+    source = (
+        "from decimal import Decimal, getcontext\n{}\n"
+        "def main(event, context):\n    return str(Decimal('1234.56') * 3)\n"
+    )
+
+    dev.deploy(source.format("getcontext().prec = 4"), name="rounds", file="functions/rounds")
+    assert dev.call({}) == "3704"
+
+    dev.deploy(source.format(""), name="exact", file="functions/exact")
+    assert dev.call({}) == "3703.68"
+
+
+def test_decimal_precision_an_installed_package_sets_holds_for_every_call(
+    dev, tmp_path_factory, monkeypatch
+):
+    """`stlv dev` loads the package once, so only the first call runs what it does on import."""
+    packages = tmp_path_factory.mktemp("site-packages")
+    (packages / "money.py").write_text("from decimal import getcontext\ngetcontext().prec = 4\n")
+    monkeypatch.syspath_prepend(packages)
+    dev.deploy(
+        "import money\nfrom decimal import Decimal\n"
+        "def main(event, context):\n    return str(Decimal('1234.56') * 3)\n"
+    )
+
+    try:
+        assert [dev.call({}) for _ in range(3)] == ["3704"] * 3
+    finally:
+        sys.modules.pop("money", None)
 
 
 def test_package_keeps_a_connection_of_the_thread_that_opened_it(
@@ -753,6 +793,47 @@ def test_link_whose_output_fails_at_call_time_does_not_block_later_calls(dev):
     assert type(error.value).__name__ == "ConnectionError"
     vault.online = True
     assert dev.call({"order": 2}) == "https://vault"
+
+
+@mark.parametrize("error", [ConnectionError("no vault"), SystemExit("no vault")], ids=repr)
+def test_link_that_fails_does_not_cancel_an_output_another_link_keeps(dev, error):
+    class Vault:
+        online = True
+
+        def read(self, url):
+            if not self.online:
+                raise error
+            return url
+
+        def link(self):
+            url = pulumi.Output.from_input("https://vault").apply(self.read)
+            return Link("vault", properties={"url": url}, permissions=[])
+
+    async def look_up():
+        await asyncio.sleep(0.05)
+        return "https://search"
+
+    class Search:
+        url = "https://search"
+
+        def link(self):
+            if not vault.online and self.url == "https://search":
+                # Made in the call whose other link fails, and still running then
+                self.url = pulumi.Output.from_input(look_up())
+            return Link("search", properties={"url": self.url}, permissions=[])
+
+    vault = Vault()
+    dev.deploy(
+        "import os\ndef main(event, context):\n    return os.environ['STLV_SEARCH_URL']\n",
+        links=[vault, Search()],
+    )
+    vault.online = False
+
+    with raises(Exception, match=r"^no vault$"):
+        dev.call({})
+
+    vault.online = True
+    assert [dev.call({}), dev.call({})] == ["https://search"] * 2
 
 
 def test_context_the_local_side_cannot_read_fails_the_lambda(dev):
