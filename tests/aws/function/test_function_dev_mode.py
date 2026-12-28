@@ -2,6 +2,7 @@
 These tests drive that seam with handler files written into the project copy, the way the
 dev server does after `stack.up`."""
 
+import asyncio
 import json
 import os
 import py_compile
@@ -409,6 +410,22 @@ def test_dev_mode_function_without_links_has_no_resources_module(project_cwd):
             SystemExit,
             r"^3$",
             id="exit_at_import",
+        ),
+        # asyncio, which runs `stlv dev`, takes it for Ctrl+C
+        param(
+            "functions/err::handler.main",
+            "import asyncio\nraise asyncio.CancelledError('no settings')\n",
+            asyncio.CancelledError,
+            r"^no settings$",
+            id="cancelled_at_import",
+        ),
+        # No Exception either, like a panic in a Rust extension
+        param(
+            "functions/err::handler.main",
+            "raise GeneratorExit('no settings')\n",
+            GeneratorExit,
+            r"^no settings$",
+            id="base_exception_at_import",
         ),
         param(
             "functions/err::handler.main",

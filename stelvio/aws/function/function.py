@@ -412,14 +412,18 @@ class Function(
         add_paths = [str(project_root / folder)] if folder else []
 
         with temporary_environment(new_environ, add_paths):
-            # SystemExit too: a handler calling sys.exit() must not stop `stlv dev`
+            # Not only Exception: a handler file that exits, cancels or panics must not stop
+            # `stlv dev`. Nothing is awaited here, so a CancelledError is the file's own; only a
+            # KeyboardInterrupt is the user's Ctrl+C.
             try:
                 _evict_project_modules(project_root)
                 _install_stlv_resources(self._stlv_resources_code)
                 module = _import_handler_module(self.config, project_root)
                 # Inside the env: LambdaContext reads the AWS_LAMBDA_* values when built
                 lambda_context = LambdaContext(**event["context"])
-            except (Exception, SystemExit) as e:
+            except KeyboardInterrupt:
+                raise
+            except BaseException as e:
                 return _error_result(e)
             function = getattr(module, handler_function_name, None)
             if function is None:
