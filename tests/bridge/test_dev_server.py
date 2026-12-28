@@ -393,19 +393,25 @@ def test_main_keeps_listening_after_a_message_the_handler_cannot_process(
     assert expected_log in capsys.readouterr().out
 
 
-def test_main_keeps_listening_after_an_appsync_error_the_terminal_cannot_write(monkeypatch):
+def test_main_shows_what_appsync_refused_and_keeps_listening(monkeypatch):
     terminal = io.TextIOWrapper(io.BytesIO(), encoding="ascii")
     monkeypatch.setattr(sys, "stdout", terminal)
     config = AppSyncResource(api_id="id", http_endpoint="h", realtime_endpoint="r", api_key="k")
-    errors = [json.dumps({"type": "publish_error", "errors": [e]}) for e in ("é", "second")]
+    messages = [
+        {"type": "publish_error", "errors": ["é"]},
+        {"type": "publish_success", "successful": [{"index": 0}], "failed": []},
+        {"type": "publish_success", "successful": [], "failed": [{"index": 0}]},
+    ]
+    # A terminal that takes less than UTF-8 must not end the server
+    websocket = FakeWs(json.dumps(message) for message in messages)
     monkeypatch.setattr(listener, "discover_or_create_appsync", lambda *_: config)
-    monkeypatch.setattr(listener, "connect_to_appsync", AsyncMock(return_value=FakeWs(errors)))
+    monkeypatch.setattr(listener, "connect_to_appsync", AsyncMock(return_value=websocket))
     monkeypatch.setattr(listener, "subscribe_to_channel", AsyncMock())
 
     _run(listener.main("us-east-1", "default", "app", "dev"))
 
     terminal.seek(0)
     assert terminal.read().splitlines()[-2:] == [
-        "AppSync publish_error: ['\\xe9']",
-        "AppSync publish_error: ['second']",
+        "AppSync refused an answer: ['\\xe9']",
+        "AppSync refused an answer: [{'index': 0}]",
     ]

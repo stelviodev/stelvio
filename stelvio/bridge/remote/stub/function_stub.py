@@ -202,8 +202,9 @@ async def wait_for_response(
                 stlv_chunking.cleanup_stale_buffers(_response_chunk_buffers)
                 continue
 
-            if data.get("type") == "publish_error":
-                raise ConnectionError(f"AppSync refused the request: {data.get('errors', [])}")
+            refusal = stlv_chunking.publish_refusal(data)
+            if refusal is not None:
+                raise ConnectionError(f"AppSync refused the request: {refusal}")
 
             # Check if this is a data message
             if data.get("type") == "data":

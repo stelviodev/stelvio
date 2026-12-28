@@ -27,7 +27,7 @@ def not_json(constant):
 
 
 def appsync_delivers(event):
-    """AppSync answers `publish_success` for an event with half an emoji, and delivers nothing."""
+    """AppSync refuses an event with half an emoji."""
     try:
         json.dumps(json.loads(event, parse_constant=not_json), ensure_ascii=False).encode()
     except UnicodeEncodeError:
@@ -63,11 +63,15 @@ class Connection:
                 ack = {"type": "subscribe_success", "id": message["id"]}
                 self.frames.put_nowait(json.dumps(ack))
             case "publish":
-                for event in message["events"]:
+                # The answer is `publish_success` for a refused event too
+                answer = {"type": "publish_success", "id": message["id"], "failed": []}
+                for index, event in enumerate(message["events"]):
                     if not appsync_delivers(event):
+                        answer["failed"].append({"index": index, "code": "InvalidEventException"})
                         continue
                     for subscriber in self.appsync.subscribers[message["channel"]]:
                         subscriber.frames.put_nowait(json.dumps({"type": "data", "event": event}))
+                self.frames.put_nowait(json.dumps(answer))
 
     async def recv(self):
         return await self.frames.get()
@@ -357,6 +361,16 @@ def test_error_that_has_no_text_still_fails_the_lambda(invoke, capsys):
 
     assert type(error.value).__name__ == "OrderError"
     assert "OrderError: <exception str() failed>" in capsys.readouterr().out
+
+
+def test_request_with_half_an_emoji_fails_at_once(dev):
+    """AppSync refuses it, so it never reaches the handler."""
+    dev.deploy("def main(event, context):\n    return event\n")
+
+    with raises(Exception, match=r"AppSync refused the request: .*InvalidEventException"):
+        dev.call({"name": "\ud83d"})
+
+    assert dev.call({"name": "whole \U0001f600"}) == {"name": "whole \U0001f600"}
 
 
 @mark.parametrize(("encoding", "shown_name"), [("utf-8", "é \\ud83d"), ("ascii", "\\xe9 \\ud83d")])

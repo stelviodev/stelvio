@@ -23,6 +23,7 @@ from stelvio.bridge._chunking import (
     channel_segment,
     cleanup_stale_buffers,
     is_chunked_message,
+    publish_refusal,
     reassemble_chunk,
     split_message,
     wait_for_appsync_ack,
@@ -267,13 +268,13 @@ async def main(region: str, profile: str, app_name: str, env: str) -> None:
             case "ka":
                 cleanup_stale_buffers(_request_chunk_buffers)
                 continue
-            # Publish success
-            case "publish_success":
-                continue
-            # Publish error - surface so silent failures don't masquerade as timeouts
-            case "publish_error":
-                errors = data.get("errors", [])
-                console.print("[bold red]AppSync publish_error:[/bold red]", _shown(str(errors)))
+            # Shown, or the stub's timeout would be the only sign of an answer that never left
+            case "publish_success" | "publish_error":
+                refusal = publish_refusal(data)
+                if refusal is not None:
+                    console.print(
+                        "[bold red]AppSync refused an answer:[/bold red]", _shown(str(refusal))
+                    )
                 continue
             # Data message (Lambda invocation)
             case "data":
