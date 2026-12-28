@@ -159,6 +159,9 @@ def _handle_cli_error(
     else:
         code = CliExitCode.OPERATION_FAILED
 
+    if isinstance(error, (StateNotSavedError, UnlockStoppedError)):
+        logger.error("State not saved", exc_info=error)
+
     if (json_output or stream_output) and operation is not None:
         _emit_json_cli_error(
             operation=operation, env=env, error=error, exit_code=code, stream=stream_output
@@ -175,7 +178,6 @@ def _handle_cli_error(
         console.print("\n  If it is no longer running, run this in the project folder it ran in:")
         console.print(f"  [bold]stlv unlock {error.env}[/bold]\n")
     elif isinstance(error, (StateNotSavedError, UnlockStoppedError)):
-        logger.error("State not saved", exc_info=error)
         # soft_wrap: a wrapped line breaks the command a user copies.
         console.print(
             f"[bold red]✗[/bold red] {escape(str(error))}", highlight=False, soft_wrap=True

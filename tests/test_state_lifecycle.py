@@ -343,6 +343,21 @@ def test_crash_while_pulumi_runs_keeps_the_state_and_the_lock(stlv, home, pulumi
     assert advice.endswith(": stlv unlock dev")
 
 
+@mark.parametrize("output", [(), ("--json",), ("--stream",)], ids=["text", "json", "stream"])
+def test_crash_that_keeps_the_state_leaves_its_traceback_in_the_log(
+    output, stlv, pulumi, caplog
+) -> None:
+    def script(_stack: FakeStack) -> None:
+        raise RuntimeError("engine went away")
+
+    pulumi.script = script
+
+    stlv(*DEPLOY, *output)
+
+    assert "Traceback (most recent call last)" in caplog.text
+    assert "\nRuntimeError: engine went away\n" in caplog.text
+
+
 def test_error_after_the_last_save_unlocks(stlv, home, pulumi, project) -> None:
     home.fail("write", "snapshot/", ConnectionError("network down"))
     pulumi.script = lambda stack: stack.save("orders")
