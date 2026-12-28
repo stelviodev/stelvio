@@ -15,6 +15,7 @@ from pytest import fixture, mark, param, raises
 from stelvio.aws.function import Function
 from stelvio.bridge.local import listener
 from stelvio.bridge.remote.infrastructure import AppSyncResource
+from stelvio.link import Link
 
 pytestmark = mark.usefixtures("project_cwd", "pulumi_mocks", "dev_mode_context")
 
@@ -86,9 +87,9 @@ def dev(reset_global_state, monkeypatch, project_cwd):
 
     loop.run_until_complete(asyncio.wait_for(server_subscribed(), timeout=5))
 
-    def deploy(source):
+    def deploy(source, **options):
         (project_cwd / "functions/job.py").write_text(source)
-        function = Function("job", handler="functions/job.main")
+        function = Function("job", handler="functions/job.main", **options)
 
         @pulumi.runtime.test
         def run():
@@ -97,12 +98,13 @@ def dev(reset_global_state, monkeypatch, project_cwd):
         run()
         monkeypatch.setattr(stub, "ENDPOINT_ID", function._dev_endpoint_id)
 
-    def call(event, timeout=3.0):
+    def call(event, timeout=3.0, **context_fields):
         deadline = time.time() + timeout
         context = SimpleNamespace(
             aws_request_id="req-1",
             _epoch_deadline_time_in_ms=int(deadline * 1000),
             get_remaining_time_in_millis=lambda: int((deadline - time.time()) * 1000),
+            **context_fields,
         )
         return stub.handler(event, context)
 
@@ -309,3 +311,34 @@ def test_error_that_has_no_text_still_fails_the_lambda(invoke, capsys):
 
     assert type(error.value).__name__ == "OrderError"
     assert "OrderError: <exception str() failed>" in capsys.readouterr().out
+
+
+def test_link_that_fails_at_call_time_fails_the_lambda(dev, capsys):
+    """`stlv dev` reads the links again for each call, before the handler runs."""
+
+    class Vault:
+        online = True
+
+        def link(self):
+            if not self.online:
+                raise ConnectionError("vault is offline")
+            return Link("vault", properties={"url": "https://vault"}, permissions=[])
+
+    vault = Vault()
+    dev.deploy("def main(event, context):\n    return None\n", links=[vault])
+    vault.online = False
+
+    with raises(Exception, match=r"^vault is offline$") as error:
+        dev.call({"job": "nightly"})
+
+    assert type(error.value).__name__ == "ConnectionError"
+    assert "vault is offline" in capsys.readouterr().out
+
+
+def test_context_the_local_side_cannot_read_fails_the_lambda(dev):
+    dev.deploy("def main(event, context):\n    return None\n")
+
+    with raises(Exception, match="'str' object has no attribute 'get'") as error:
+        dev.call({"job": "nightly"}, client_context="not an object")
+
+    assert type(error.value).__name__ == "AttributeError"

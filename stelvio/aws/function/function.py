@@ -393,7 +393,11 @@ class Function(
                 handler_name=handler_name,
             )
 
-        new_environ = await self._get_environment_for_bridge_event()
+        # Every failure needs a reply, or the stub waits the Function's whole timeout for one
+        try:
+            new_environ = await self._get_environment_for_bridge_event()
+        except Exception as e:
+            return _error_result(e)
         # Absent when the stub was deployed by an older Stelvio; not a dict only in a message
         # somebody else published. Only the stub's keys: nothing else in a bridge message may
         # reach the handler's env.
@@ -413,6 +417,8 @@ class Function(
                 _evict_project_modules(project_root)
                 _install_stlv_resources(self._stlv_resources_code)
                 module = _import_handler_module(self.config, project_root)
+                # Inside the env: LambdaContext reads the AWS_LAMBDA_* values when built
+                lambda_context = LambdaContext(**event["context"])
             except (Exception, SystemExit) as e:
                 return _error_result(e)
             function = getattr(module, handler_function_name, None)
@@ -424,8 +430,6 @@ class Function(
                     )
                 )
 
-            # Inside the env: LambdaContext reads the AWS_LAMBDA_* values when built
-            lambda_context = LambdaContext(**event["context"])
             start_time = time.perf_counter()
             success, error = await asyncio.get_running_loop().run_in_executor(
                 _DEV_HANDLER_EXECUTOR, _run_handler, function, lambda_event, lambda_context
