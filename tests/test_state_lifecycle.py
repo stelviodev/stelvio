@@ -6,6 +6,7 @@ The storage keys are written out here on purpose: an older CLI reads the same bu
 import json
 import signal
 import sys
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -182,6 +183,17 @@ def test_state_rm_saves_the_state_without_the_resource(stlv, home, project) -> N
     assert resource_names(home.files[STATE]) == ["emails"]
     assert LOCK not in home.files
     assert _work_folders(project) == []
+
+
+def test_state_repair_saves_the_repaired_state(stlv, home) -> None:
+    home.files[STATE] = state_json("orders", creating=["emails"]).encode()
+
+    result = stlv(*STATE_REPAIR)
+
+    assert result.exit_code == 0
+    latest = json.loads(home.files[STATE])["checkpoint"]["latest"]
+    assert latest["pending_operations"] == []
+    assert resource_names(home.files[STATE]) == ["orders"]
 
 
 # --- State that could not be saved ---
@@ -447,6 +459,18 @@ def test_lock_released_while_a_run_reads_it_goes_to_that_run(stlv, home, pulumi)
     assert LOCK not in home.files
 
 
+def test_run_starts_from_the_state_saved_until_it_got_the_lock(stlv, home, pulumi) -> None:
+    home.files[STATE] = state_json("orders").encode()
+    newer = state_json("orders", "emails").encode()
+    home.just_before("write", LOCK, lambda: home.files.update({STATE: newer}))
+    started_from = []
+    pulumi.script = lambda stack: started_from.extend(stack.resources)
+
+    stlv(*DEPLOY)
+
+    assert started_from == ["orders", "emails"]
+
+
 def test_run_whose_lock_landed_on_a_lost_answer_goes_on(stlv, home, pulumi, project) -> None:
     """The AWS client sends a request again when the answer is lost, and the second one finds
     the lock of the first."""
@@ -501,13 +525,14 @@ def test_lock_is_released_when_the_stack_cannot_be_opened(
     assert _work_folders(project) == []
 
 
-def test_lock_is_released_when_the_update_record_cannot_be_written(stlv, home, project) -> None:
-    home.fail("write", "update/", ConnectionError("network down"))
+@mark.parametrize("written", [LOCK, "update/"], ids=["lock", "update-record"])
+def test_lock_is_released_when_a_write_landed_but_failed(written, stlv, home, project) -> None:
+    home.fail("write", written, ConnectionError("network down"), after=True)
 
     with raises(ConnectionError, match="network down"):
         stlv(*DEPLOY)
 
-    assert home.files == {}
+    assert LOCK not in home.files
     assert _work_folders(project) == []
 
 
@@ -643,6 +668,15 @@ def test_forced_unlock_without_the_folder_goes_on_from_the_saved_state(stlv, hom
     assert result.exit_code == 0
     assert result.output.splitlines()[-1] == "✓ 'dev' unlocked."
     assert home.files == {STATE: state_json("orders").encode()}
+
+
+def test_forced_unlock_when_no_state_was_ever_saved(stlv, home) -> None:
+    home.files[LOCK] = _lock_of_another_machine()
+
+    result = stlv("unlock", "dev", "--force")
+
+    assert result.exit_code == 0
+    assert home.files == {}
 
 
 def test_forced_unlock_still_saves_a_state_kept_here(stlv, home, pulumi) -> None:
@@ -939,6 +973,33 @@ def test_half_written_state_is_not_saved_in_the_background(stlv, home, pulumi) -
     assert stlv(*DEPLOY).exit_code == 0
 
 
+def test_background_save_uploads_the_state_it_checked(stlv, home, pulumi) -> None:
+    def script(stack: FakeStack) -> None:
+        stack.save("orders")
+        half = '{"version": 3, "check'
+        home.just_before("write", STATE, lambda: stack.state_file.write_text(half))
+        stack.finish("orders")
+        home.wait_until(lambda: STATE in home.files)
+        assert home.files[STATE] == state_json("orders").encode()
+        stack.save("orders")
+
+    pulumi.script = script
+
+    assert stlv(*DEPLOY).exit_code == 0
+
+
+def test_creation_in_progress_is_saved_before_any_resource_finishes(stlv, home, pulumi) -> None:
+    """Takes the 5 s of the timer: no command can set it."""
+
+    def script(stack: FakeStack) -> None:
+        stack.save(creating=["orders"])
+        home.wait_until(lambda: STATE in home.files, timeout=10)
+
+    pulumi.script = script
+
+    assert stlv(*DEPLOY).exit_code == 0
+
+
 def test_failed_background_save_is_tried_again_and_does_not_stop_the_deploy(
     stlv, home, pulumi
 ) -> None:
@@ -961,7 +1022,7 @@ def test_slow_background_save_never_replaces_the_last_one(stlv, home, pulumi) ->
         stack.save("orders")
         home.slow_down_next_write(2.5)  # a run once waited 2 s for it
         stack.finish("orders")
-        _let_the_background_save_run()
+        home.wait_until(lambda: home.slow_write_started)
         stack.save("orders", "emails")
 
     pulumi.script = script
@@ -1014,6 +1075,27 @@ def test_state_is_still_saved_in_the_background_after_the_first_ctrl_c(stlv, hom
     pulumi.script = script
 
     assert stlv(*DEPLOY).exit_code == 0
+
+
+def test_first_ctrl_c_while_waiting_for_a_background_save_still_saves(stlv, home, pulumi) -> None:
+    main = threading.get_ident()
+
+    def script(stack: FakeStack) -> None:
+        stack.save("orders")
+        home.slow_down_next_write(1)
+        stack.finish("orders")
+        home.wait_until(lambda: home.slow_write_started)
+        stack.save("orders", "emails")
+        threading.Timer(0.3, signal.pthread_kill, (main, signal.SIGINT)).start()
+
+    pulumi.script = script
+
+    result = stlv(*DEPLOY)
+
+    assert result.exit_code == 0
+    assert "Stopping: waiting" in result.output
+    assert resource_names(home.files[STATE]) == ["orders", "emails"]
+    assert LOCK not in home.files
 
 
 def test_first_ctrl_c_leaves_machine_output_parseable(stlv, pulumi) -> None:
@@ -1074,9 +1156,9 @@ def test_second_ctrl_c_quits_and_keeps_the_state_and_the_lock(
 def test_second_ctrl_c_does_not_wait_for_a_background_save(stlv, home, pulumi) -> None:
     def script(stack: FakeStack) -> None:
         stack.save("orders")
-        home.slow_down_next_write(1)
+        home.slow_down_next_write(4)
         stack.finish("orders")
-        _let_the_background_save_run()
+        home.wait_until(lambda: home.slow_write_started)
         _ctrl_c()
         _ctrl_c()
 

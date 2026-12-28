@@ -76,6 +76,7 @@ class FakeHome:
         self.failed_uploads: list[str] = []
         self._failures: list[_Failure] = []
         self._next_write_takes = 0.0
+        self.slow_write_started = False
         self._before: dict[tuple[str, str], Callable[[], None]] = {}
         self._changed = threading.Condition()
 
@@ -118,11 +119,11 @@ class FakeHome:
             finally:
                 self._changed.notify_all()
 
-    def wait_until(self, condition: Callable[[], bool]) -> None:
-        """Block until an upload makes `condition` true. The limit is below the 5 s timer of the
-        background save, so only a save that an event started counts."""
+    def wait_until(self, condition: Callable[[], bool], *, timeout: float = 4) -> None:
+        """Block until an upload makes `condition` true. The default limit is below the 5 s timer
+        of the background save, so only a save that an event started counts."""
         with self._changed:
-            assert self._changed.wait_for(condition, timeout=4), (
+            assert self._changed.wait_for(condition, timeout=timeout), (
                 f"never happened; uploads so far: {[key for key, _ in self.uploads]}"
             )
 
@@ -152,9 +153,14 @@ class FakeHome:
             return True
 
     def write_file(self, key: str, local_path: Path) -> None:
+        # Pulumi may still write the file, so what counts is its content when the upload reads it.
+        self._before.pop(("write", key), lambda: None)()
         data = local_path.read_bytes()
         seconds, self._next_write_takes = self._next_write_takes, 0.0
         if seconds:
+            with self._changed:
+                self.slow_write_started = True
+                self._changed.notify_all()
             time.sleep(seconds)
         with self._operation("write", key):
             self.files[key] = data
