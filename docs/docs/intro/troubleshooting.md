@@ -160,6 +160,8 @@ rm -rf .stelvio/lambda_dependencies
 
 `Expected AppSync connection_ack, received 'connection_error'` is followed by AppSync's error details. The connection was rejected immediately. If the errors include `UnauthorizedException`, check the AppSync API key.
 
+`The key of the AppSync API 'stelvio' ... could not be renewed` ends with the AWS error. All apps in the account and region share that key, and `stlv dev` renews it for a year when it has less than 30 days left. Until the key expires this is only a warning; after that `stlv dev` stops. If the AWS error is `AccessDeniedException`, run `stlv dev` once with credentials that allow `appsync:UpdateApiKey`.
+
 ## Getting Help
 
 If you're still stuck:

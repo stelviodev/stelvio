@@ -499,6 +499,9 @@ def test_dynamo_table_link(pulumi_mocks):
             "dynamodb:PutItem",
             "dynamodb:UpdateItem",
             "dynamodb:DeleteItem",
+            "dynamodb:BatchGetItem",
+            "dynamodb:BatchWriteItem",
+            "dynamodb:ConditionCheckItem",
         ]
         assert sorted(table_permission.actions) == sorted(expected_table_actions)
         assert len(table_permission.resources) == 1

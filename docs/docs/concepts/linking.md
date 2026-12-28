@@ -28,6 +28,9 @@ When you link a DynamoDB table to a Lambda function or API route, you get these 
 - `dynamodb:PutItem` - Create or replace items
 - `dynamodb:UpdateItem` - Modify existing items
 - `dynamodb:DeleteItem` - Delete items by primary key
+- `dynamodb:BatchGetItem` - Retrieve many items in one call
+- `dynamodb:BatchWriteItem` - Put and delete many items in one call, as boto3's `batch_writer()` does
+- `dynamodb:ConditionCheckItem` - Check an item in a transaction without changing it
 
 Plus these environment variables:
 - `STLV_{TABLE_NAME}_TABLE_ARN` - The table's ARN

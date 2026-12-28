@@ -50,6 +50,9 @@ def test_link_function_to_dynamo(stelvio_env, project_dir):
             "dynamodb:PutItem",
             "dynamodb:UpdateItem",
             "dynamodb:DeleteItem",
+            "dynamodb:BatchGetItem",
+            "dynamodb:BatchWriteItem",
+            "dynamodb:ConditionCheckItem",
         ],
     )
 

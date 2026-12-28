@@ -90,7 +90,7 @@ def announce_selector_wait():
 if __name__ == "__main__":
     if interrupt_phase == "worker":
         announce_selector_wait()
-    listener.discover_or_create_appsync = lambda *_args: AppSyncResource(
+    listener.discover_or_create_appsync = lambda **_kwargs: AppSyncResource(
         api_id="api-id",
         http_endpoint="https://example.com",
         realtime_endpoint="realtime.example.com",

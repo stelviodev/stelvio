@@ -343,7 +343,7 @@ process_user = Function(
 
 The generated permissions include:
 
-- **Table operations**: `Scan`, `Query`, `GetItem`, `PutItem`, `UpdateItem`, `DeleteItem`
+- **Table operations**: `Scan`, `Query`, `GetItem`, `PutItem`, `UpdateItem`, `DeleteItem`, `BatchGetItem`, `BatchWriteItem`, `ConditionCheckItem`
 - **Index operations**: `Query`, `Scan` (read-only access to all indexes)
 
 !!! info "Index Permissions"

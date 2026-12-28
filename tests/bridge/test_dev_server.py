@@ -414,7 +414,7 @@ def test_main_keeps_listening_after_a_message_the_handler_cannot_process(
     handle = AsyncMock(side_effect=[error, None])
 
     websocket = FakeWs([data_message] * 2)
-    monkeypatch.setattr(listener, "discover_or_create_appsync", lambda *_: config)
+    monkeypatch.setattr(listener, "discover_or_create_appsync", lambda **_: config)
     monkeypatch.setattr(listener, "connect_to_appsync", AsyncMock(return_value=websocket))
     monkeypatch.setattr(listener, "subscribe_to_channel", AsyncMock())
     monkeypatch.setattr(listener, "_handle_data_message", handle)
