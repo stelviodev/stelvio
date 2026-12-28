@@ -3,6 +3,7 @@ the user's handler file, joined by an in-memory AppSync. Asserts what AWS gets b
 
 import asyncio
 import json
+import time
 from collections import defaultdict
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -60,8 +61,8 @@ class Connection:
 
 
 @fixture
-def invoke(reset_global_state, monkeypatch, project_cwd):
-    """Invoke the stub of a Function with this handler source while `stlv dev` runs."""
+def dev(reset_global_state, monkeypatch, project_cwd):
+    """`stlv dev` serving one Function: `deploy` its handler source, then `call` its stub."""
     stub = reset_global_state
     appsync = AppSync()
     loop = asyncio.new_event_loop()
@@ -77,28 +78,40 @@ def invoke(reset_global_state, monkeypatch, project_cwd):
 
     loop.run_until_complete(asyncio.wait_for(server_subscribed(), timeout=5))
 
-    def invoke(source, event):
+    def deploy(source):
         (project_cwd / "functions/job.py").write_text(source)
         function = Function("job", handler="functions/job.main")
 
         @pulumi.runtime.test
-        def deploy():
+        def run():
             return function.resources
 
-        deploy()
+        run()
         monkeypatch.setattr(stub, "ENDPOINT_ID", function._dev_endpoint_id)
+
+    def call(event, timeout=3.0):
+        deadline = time.time() + timeout
         context = SimpleNamespace(
             aws_request_id="req-1",
-            _epoch_deadline_time_in_ms=0,
-            get_remaining_time_in_millis=lambda: 3_000,
+            _epoch_deadline_time_in_ms=int(deadline * 1000),
+            get_remaining_time_in_millis=lambda: int((deadline - time.time()) * 1000),
         )
         return stub.handler(event, context)
 
-    yield invoke
+    yield SimpleNamespace(deploy=deploy, call=call)
 
     server.cancel()
     loop.run_until_complete(asyncio.gather(server, return_exceptions=True))
     loop.close()
+
+
+@fixture
+def invoke(dev):
+    def invoke(source, event):
+        dev.deploy(source)
+        return dev.call(event)
+
+    return invoke
 
 
 @mark.parametrize(
@@ -143,7 +156,16 @@ def test_handler_gets_any_json_event(invoke, capsys, event):
             "order 7 not found",
             id="exception",
         ),
-        param("raise SystemExit(3)", "SystemExit", "3", id="exit"),
+        param("raise SystemExit('job stopped')", "SystemExit", "job stopped", id="exit"),
+        # A cancelled task and an exhausted iterator mean something to asyncio, which runs both
+        # `stlv dev` and the handler
+        param(
+            "raise CancelledError('job cancelled')",
+            "CancelledError",
+            "job cancelled",
+            id="cancelled",
+        ),
+        param("raise StopIteration('no order')", "StopIteration", "no order", id="stop_iteration"),
         param(
             "return {'at': datetime(2026, 1, 1)}",
             "Runtime.MarshalError",
@@ -153,7 +175,10 @@ def test_handler_gets_any_json_event(invoke, capsys, event):
     ],
 )
 def test_failed_handler_fails_the_lambda(invoke, capsys, body, error_type, message):
-    source = f"from datetime import datetime\ndef main(event, context):\n    {body}\n"
+    source = (
+        "from asyncio import CancelledError\nfrom datetime import datetime\n"
+        f"def main(event, context):\n    {body}\n"
+    )
 
     with raises(Exception) as error:  # noqa: PT011  # the class is made from the handler's error
         invoke(source, {"job": "nightly"})

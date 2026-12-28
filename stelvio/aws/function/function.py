@@ -427,15 +427,9 @@ class Function(
             # Inside the env: LambdaContext reads the AWS_LAMBDA_* values when built
             lambda_context = LambdaContext(**event["context"])
             start_time = time.perf_counter()
-            success = None
-            error = None
-            try:
-                returned = await asyncio.get_running_loop().run_in_executor(
-                    _DEV_HANDLER_EXECUTOR, function, lambda_event, lambda_context
-                )
-                success = _as_lambda_json(returned)
-            except (Exception, SystemExit) as e:
-                error = e
+            success, error = await asyncio.get_running_loop().run_in_executor(
+                _DEV_HANDLER_EXECUTOR, _run_handler, function, lambda_event, lambda_context
+            )
             end_time = time.perf_counter()
             run_time = end_time - start_time
 
@@ -722,6 +716,17 @@ def _as_lambda_json(returned: object) -> object:
         return json.loads(json.dumps(returned, default=decimal_to_number))
     except Exception as e:
         raise _MarshalError(f"Unable to marshal response: {e}") from e
+
+
+def _run_handler(
+    function: Callable[[object, LambdaContext], object], event: object, context: LambdaContext
+) -> tuple[object, BaseException | None]:
+    """Run in the worker thread. The error comes back as a value: raised through the await, a
+    handler's CancelledError would look like Ctrl+C and end `stlv dev`."""
+    try:
+        return _as_lambda_json(function(event, context)), None
+    except BaseException as e:
+        return None, e
 
 
 @contextmanager
