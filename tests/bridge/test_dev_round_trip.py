@@ -2,8 +2,10 @@
 the user's handler file, joined by an in-memory AppSync. Asserts what AWS gets back."""
 
 import asyncio
+import io
 import json
 import re
+import sys
 import time
 from collections import defaultdict
 from types import SimpleNamespace
@@ -22,6 +24,15 @@ pytestmark = mark.usefixtures("project_cwd", "pulumi_mocks", "dev_mode_context")
 
 def not_json(constant):
     raise AssertionError(f"AppSync takes only valid JSON, got {constant}")
+
+
+def appsync_delivers(event):
+    """AppSync answers `publish_success` for an event with half an emoji, and delivers nothing."""
+    try:
+        json.dumps(json.loads(event, parse_constant=not_json), ensure_ascii=False).encode()
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 class AppSync:
@@ -53,7 +64,8 @@ class Connection:
                 self.frames.put_nowait(json.dumps(ack))
             case "publish":
                 for event in message["events"]:
-                    json.loads(event, parse_constant=not_json)
+                    if not appsync_delivers(event):
+                        continue
                     for subscriber in self.appsync.subscribers[message["channel"]]:
                         subscriber.frames.put_nowait(json.dumps({"type": "data", "event": event}))
 
@@ -87,9 +99,11 @@ def dev(reset_global_state, monkeypatch, project_cwd):
 
     loop.run_until_complete(asyncio.wait_for(server_subscribed(), timeout=5))
 
-    def deploy(source, **options):
-        (project_cwd / "functions/job.py").write_text(source)
-        function = Function("job", handler="functions/job.main", **options)
+    def deploy(source, *, file="functions/job", **options):
+        path = project_cwd / f"{file}.py"
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(source)
+        function = Function("job", handler=f"{file}.main", **options)
 
         @pulumi.runtime.test
         def run():
@@ -311,6 +325,73 @@ def test_error_that_has_no_text_still_fails_the_lambda(invoke, capsys):
 
     assert type(error.value).__name__ == "OrderError"
     assert "OrderError: <exception str() failed>" in capsys.readouterr().out
+
+
+@mark.parametrize(("encoding", "shown_name"), [("utf-8", "é \\ud83d"), ("ascii", "\\xe9 \\ud83d")])
+def test_error_with_half_an_emoji_reaches_the_caller_and_the_terminal(
+    invoke, monkeypatch, encoding, shown_name
+):
+    """As in text a client cut. It has no UTF-8 form, and a terminal may take less than UTF-8."""
+    terminal = io.TextIOWrapper(io.BytesIO(), encoding=encoding)
+    monkeypatch.setattr(sys, "stdout", terminal)
+    event = {"httpMethod": "GET", "path": "/orders", "requestContext": {}}
+
+    response = invoke(
+        "def main(event, context):\n    raise ValueError('bad name é \\ud83d')\n", event
+    )
+
+    assert json.loads(response["body"])["error"] == "bad name é \\ud83d"
+    terminal.seek(0)
+    shown = " ".join(terminal.read().split())  # the terminal wraps a long line
+    # "[<date> <time>: <loop time>] <method> <path> ERR <ms> <error> <traceback>"
+    assert shown.split()[3:6] == ["GET", "/orders", "ERR"]
+    assert f"ms bad name {shown_name} Traceback" in shown
+    assert shown.endswith(f" ValueError: bad name {shown_name}")
+
+
+@mark.parametrize("replacement", ["ToLog()", "None"])
+def test_handler_file_that_replaces_stdout_does_not_end_stlv_dev(dev, monkeypatch, replacement):
+    """The usual class that sends prints to a logger has only what `print` needs."""
+    monkeypatch.setattr(sys, "stdout", sys.stdout)  # put back after the test
+    dev.deploy(
+        "import sys\n"
+        "class ToLog:\n"
+        "    def write(self, text):\n        return len(text)\n"
+        "    def flush(self):\n        pass\n"
+        f"sys.stdout = {replacement}\n"
+        "def main(event, context):\n    return event\n"
+    )
+
+    assert [dev.call({"order": n}) for n in (1, 2)] == [{"order": 1}, {"order": 2}]
+
+
+@mark.parametrize(("status", "shown_status"), [(418, "\\u274c\\U0001fad6"), ("2é", "2\\xe9")])
+def test_terminal_names_a_request_it_cannot_write(dev, monkeypatch, status, shown_status):
+    terminal = io.TextIOWrapper(io.BytesIO(), encoding="ascii")
+    monkeypatch.setattr(sys, "stdout", terminal)
+    dev.deploy(
+        f"def main(event, context):\n    return {{'statusCode': {status!r}}}\n",
+        file="functions/[id]/účet",
+    )
+
+    dev.call({"httpMethod": "GÉT", "path": "/účet"})
+
+    terminal.seek(0)
+    # "[<date> <time>: <loop time>] <method> <path> <handler> <status> <ms>"
+    assert terminal.read().split()[3:7] == [
+        "G\\xc9T",
+        "/\\xfa\\u010det",
+        "functions/[id]/\\xfa\\u010det.py:main",
+        shown_status,
+    ]
+
+
+def test_ctrl_c_during_the_import_of_a_handler_file_is_not_the_files_error(dev):
+    """Python raises the second Ctrl+C right where the code runs."""
+    dev.deploy("raise KeyboardInterrupt\n")
+
+    with raises(KeyboardInterrupt):
+        dev.call({"job": "nightly"})
 
 
 def test_link_that_fails_at_call_time_fails_the_lambda(dev, capsys):
