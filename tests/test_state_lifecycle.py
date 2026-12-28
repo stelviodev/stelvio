@@ -146,6 +146,18 @@ def test_deploy_says_whether_the_app_is_new(already_deployed, header, stlv, home
     assert header in stlv(*DEPLOY).output.splitlines()
 
 
+def test_state_is_saved_for_a_user_whose_pulumi_compresses_its_state(
+    stlv, home, pulumi, monkeypatch
+) -> None:
+    monkeypatch.setenv("PULUMI_SELF_MANAGED_STATE_GZIP", "true")
+    pulumi.script = lambda stack: stack.save("orders")
+
+    result = stlv(*DEPLOY)
+
+    assert result.exit_code == 0, result.output
+    assert resource_names(home.files[STATE]) == ["orders"]
+
+
 @mark.parametrize("command", [REFRESH, DESTROY], ids=lambda c: c[0])
 def test_run_without_a_deployed_app_does_nothing(command, stlv, home, pulumi, project) -> None:
     pulumi.script = lambda stack: stack.save("orders")

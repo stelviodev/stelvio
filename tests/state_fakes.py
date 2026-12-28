@@ -2,6 +2,7 @@
 
 import itertools
 import json
+import os
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator
@@ -253,6 +254,8 @@ class FakePulumi:
         workdir = Path(opts.project_settings.backend.url.removeprefix("file://"))
         env = stack_name.split("/")[-1]
         state_file = workdir / ".pulumi" / "stacks" / project_name / f"{env}.json"
+        if (os.environ | opts.env_vars).get("PULUMI_SELF_MANAGED_STATE_GZIP") == "true":
+            state_file = state_file.with_suffix(".json.gz")
         return FakeStack(state_file, lambda stack: self.script(stack))
 
 

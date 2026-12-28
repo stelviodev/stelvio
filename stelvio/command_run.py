@@ -406,6 +406,8 @@ def _create_stack(ctx: AppContext, passphrase: str, workdir: Path) -> Stack:
     env_vars = {
         "PULUMI_CONFIG_PASSPHRASE": passphrase,
         "AWS_REGION": ProviderStore.region(),
+        # With it on in the user's shell, Pulumi writes `<env>.json.gz` and no state file we know.
+        "PULUMI_SELF_MANAGED_STATE_GZIP": "false",
     }
     if profile := ctx.aws.profile:
         env_vars["AWS_PROFILE"] = profile
