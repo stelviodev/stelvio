@@ -289,3 +289,40 @@ def test_edge_endpoint_acm_skips_provider_when_already_us_east_1(
         certificate_provider="stelvio-aws",
     )
     assert provider_names(pulumi_mocks) == {"stelvio-aws"}
+
+
+@mark.parametrize(
+    ("endpoint_type", "target", "target_zone_id"),
+    [
+        ("regional", regional_target("api"), "Z-REST-API-REGIONAL"),
+        ("edge", "d123456789.cloudfront.net", "Z-REST-API-EDGE"),
+    ],
+)
+def test_api_domain_at_the_zone_root_gets_an_alias_record(
+    pulumi_mocks, example_com_zone, endpoint_type, target, target_zone_id
+):
+    api = RestApi("api", domain_name="example.com", endpoint_type=endpoint_type)
+    api.route("GET", "/users", "functions/simple.handler")
+
+    @pulumi.runtime.test
+    def deploy():
+        return api.resources
+
+    deploy()
+
+    pulumi_mocks.assert_res(
+        "api-custom-domain-record",
+        R.ROUTE53_RECORD,
+        {
+            "zoneId": "Z-EXAMPLE",
+            "name": "example.com",
+            "type": "A",
+            "aliases": [
+                {
+                    "name": target,
+                    "zoneId": target_zone_id,
+                    "evaluateTargetHealth": False,
+                }
+            ],
+        },
+    )

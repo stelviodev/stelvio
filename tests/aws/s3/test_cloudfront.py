@@ -436,3 +436,32 @@ def test_custom_domain_acm_skips_provider_when_already_us_east_1(
     assert cert.provider == provider_urn("stelvio-aws")
     [validation] = pulumi_mocks.created(R.CERTIFICATE_VALIDATION)
     assert validation.provider == provider_urn("stelvio-aws")
+
+
+def test_custom_domain_at_the_zone_root_gets_an_alias_record(pulumi_mocks, example_com_zone):
+    distribution = CloudFrontDistribution(
+        "cdn", bucket=Bucket("files"), custom_domain="example.com"
+    )
+
+    @pulumi.runtime.test
+    def deploy():
+        return distribution.resources
+
+    deploy()
+
+    pulumi_mocks.assert_res(
+        "cdn-cloudfront-record",
+        R.ROUTE53_RECORD,
+        {
+            "zoneId": "Z-EXAMPLE",
+            "name": "example.com",
+            "type": "A",
+            "aliases": [
+                {
+                    "name": f"{tid(TP + 'cdn')}.cloudfront.net",
+                    "zoneId": "Z-CLOUDFRONT",
+                    "evaluateTargetHealth": False,
+                }
+            ],
+        },
+    )

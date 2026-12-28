@@ -9,6 +9,7 @@ import pulumi_aws
 from stelvio import context
 from stelvio.aws.acm import AcmValidatedDomain, AcmValidatedDomainCustomizationDict
 from stelvio.aws.api_gateway.validators import url_domain, validate_domain_name
+from stelvio.aws.dns import create_endpoint_record
 from stelvio.component import Component
 from stelvio.dns import DnsProviderNotConfiguredError
 from stelvio.provider import ProviderStore
@@ -270,7 +271,8 @@ class CloudFrontDistribution(
 
         record = None
         if self.custom_domain:
-            record = context().dns.create_record(
+            record = create_endpoint_record(
+                context().dns,
                 resource_name=context().prefix(f"{self.name}-cloudfront-record"),
                 **self._customizer(
                     "record",
@@ -283,6 +285,7 @@ class CloudFrontDistribution(
                         "ttl": 1,
                     },
                 ),
+                endpoint_zone_id=distribution.hosted_zone_id,
                 opts=self._resource_opts(),
             )
 

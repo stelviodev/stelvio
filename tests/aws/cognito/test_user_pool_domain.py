@@ -384,3 +384,30 @@ def test_customization_overrides_domain(pulumi_mocks):
     pulumi_mocks.assert_res(
         "users-domain", R.USER_POOL_DOMAIN, {"domain": "override-auth"}, partial=True
     )
+
+
+def test_custom_domain_at_the_zone_root_gets_an_alias_record(pulumi_mocks, example_com_zone):
+    pool = UserPool("users", usernames=["email"], domain="example.com")
+
+    @pulumi.runtime.test
+    def deploy():
+        return pool.resources
+
+    deploy()
+
+    pulumi_mocks.assert_res(
+        "users-domain-record",
+        R.ROUTE53_RECORD,
+        {
+            "zoneId": "Z-EXAMPLE",
+            "name": "example.com",
+            "type": "A",
+            "aliases": [
+                {
+                    "name": "d111111abcdef8.cloudfront.net",
+                    "zoneId": "Z-USER-POOL",
+                    "evaluateTargetHealth": False,
+                }
+            ],
+        },
+    )

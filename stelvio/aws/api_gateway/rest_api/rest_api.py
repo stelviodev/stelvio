@@ -59,6 +59,7 @@ from stelvio.aws.api_gateway.validators import (
     log_retention_in_days,
 )
 from stelvio.aws.cognito.user_pool import UserPool
+from stelvio.aws.dns import create_endpoint_record
 from stelvio.aws.function import Function, FunctionConfig, FunctionConfigDict, resolve_handler
 from stelvio.aws.function.function import FunctionEnvVarsRegistry
 from stelvio.aws.permission import AwsPermission
@@ -898,13 +899,19 @@ class RestApi(Component[RestApiResources, RestApiCustomizationDict], LinkableMix
             if is_edge
             else aws_custom_domain_name.regional_domain_name
         )
-        api_record = dns.create_record(
+        api_record = create_endpoint_record(
+            dns,
             resource_name=context().prefix(f"{self.name}-custom-domain-record"),
             name=domain_name,
             **self._customizer(
                 "domain_record",
                 {},
                 {"record_type": "CNAME", "value": dns_target, "ttl": 1},
+            ),
+            endpoint_zone_id=(
+                aws_custom_domain_name.cloudfront_zone_id
+                if is_edge
+                else aws_custom_domain_name.regional_zone_id
             ),
             opts=self._resource_opts(),
         )
