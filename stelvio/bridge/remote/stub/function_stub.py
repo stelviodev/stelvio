@@ -291,9 +291,12 @@ async def async_handler(event: object, context: object) -> object:
                 context.identity, "cognito_identity_pool_id", None
             ),
         }
+    # Not AWS's request id: a retry has the same one, and this stub may still hold the answer
+    # another one got for an earlier attempt.
+    request_id = str(uuid.uuid4())
     request_message = {
-        "requestId": getattr(context, "aws_request_id", None),
-        "invoke_id": getattr(context, "aws_request_id", None),
+        "requestId": request_id,
+        "invoke_id": request_id,
         "endpointId": ENDPOINT_ID,
         "functionName": FUNCTION_NAME,
         # The local handler sees the deployed function's values, as in a real invocation
@@ -311,7 +314,7 @@ async def async_handler(event: object, context: object) -> object:
 
     t_publish_start = time.time()
     try:
-        await publish_with_chunking(ws, request_channel, request_message, context.aws_request_id)
+        await publish_with_chunking(ws, request_channel, request_message, request_id)
         timings["publish"] = int((time.time() - t_publish_start) * 1000)
     except Exception as e:
         raise _dev_failure(
@@ -330,7 +333,7 @@ async def async_handler(event: object, context: object) -> object:
         # would redeliver the message of a slower handler while it still runs, again and again.
         if _is_http_request(event):
             timeout = min(timeout, HTTP_RESPONSE_WAIT_MAX)
-        response = await wait_for_response(ws, context.aws_request_id, timeout=timeout)
+        response = await wait_for_response(ws, request_id, timeout=timeout)
         timings["wait"] = int((time.time() - t_wait_start) * 1000)
     except Exception as e:
         raise _dev_failure(f"Error waiting for response: {e!s}") from e

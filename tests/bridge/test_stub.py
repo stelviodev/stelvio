@@ -5,13 +5,13 @@ import base64
 import json
 import time
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
 
 from stelvio.bridge._chunking import MAX_CHUNK_SIZE, split_message
 
-from .conftest import Socket
+from .conftest import Socket, sent_events
 
 TEST_EPOCH_DEADLINE_MS = 1768780800000  # 2026-01-18 00:00:00 UTC
 ACK = '{"type":"connection_ack"}'
@@ -36,7 +36,9 @@ def make_lambda_context(request_id: str = "req-123") -> SimpleNamespace:
     )
 
 
-def answer(request_id):
+def answer(sent):
+    """The local server's success for the stub's last request."""
+    request_id = sent_events(sent)[-1]["requestId"]
     event = {"requestId": request_id, "success": True, "result": json.dumps(OK)}
     return json.dumps({"type": "data", "event": json.dumps(event)})
 
@@ -49,7 +51,7 @@ def assert_subscribed(ws):
 
 def test_handler_reuses_one_connection_for_two_calls(reset_global_state, monkeypatch):
     stub = reset_global_state
-    ws = Socket([ACK, SUBSCRIBED, answer("first"), answer("second")])
+    ws = Socket([ACK, SUBSCRIBED, answer, answer])
     connect = AsyncMock(return_value=ws)
     monkeypatch.setattr(stub.websockets, "connect", connect)
 
@@ -62,7 +64,7 @@ def test_handler_reuses_one_connection_for_two_calls(reset_global_state, monkeyp
 
 def test_stub_connections_disable_background_pings(reset_global_state, monkeypatch):
     stub = reset_global_state
-    ws = Socket([ACK, SUBSCRIBED, answer("first")])
+    ws = Socket([ACK, SUBSCRIBED, answer])
     connect = AsyncMock(return_value=ws)
     monkeypatch.setattr(stub.websockets, "connect", connect)
 
@@ -74,8 +76,8 @@ def test_stub_connections_disable_background_pings(reset_global_state, monkeypat
 
 def test_handler_recovers_after_a_failed_reconnect(reset_global_state, monkeypatch):
     stub = reset_global_state
-    old = Socket([ACK, SUBSCRIBED, answer("first")])
-    healthy = Socket([ACK, SUBSCRIBED, answer("third")])
+    old = Socket([ACK, SUBSCRIBED, answer])
+    healthy = Socket([ACK, SUBSCRIBED, answer])
     monkeypatch.setattr(
         stub.websockets,
         "connect",
@@ -97,7 +99,7 @@ def test_handler_recovers_after_a_failed_reconnect(reset_global_state, monkeypat
 def test_handler_recovers_after_a_failed_subscription(reset_global_state, monkeypatch):
     stub = reset_global_state
     rejected = Socket([ACK, '{"type":"subscribe_error","errors":[{"message":"denied"}]}'])
-    healthy = Socket([ACK, SUBSCRIBED, answer("second")])
+    healthy = Socket([ACK, SUBSCRIBED, answer])
     monkeypatch.setattr(stub.websockets, "connect", AsyncMock(side_effect=[rejected, healthy]))
 
     failed = stub.handler({"httpMethod": "GET"}, make_lambda_context("first"))
@@ -116,7 +118,7 @@ def test_handler_recovers_after_a_failed_subscription(reset_global_state, monkey
 def test_call_after_a_timeout_gets_its_answer_on_a_new_connection(reset_global_state, monkeypatch):
     stub = reset_global_state
     silent = Socket([ACK, SUBSCRIBED])
-    healthy = Socket([ACK, SUBSCRIBED, answer("second")])
+    healthy = Socket([ACK, SUBSCRIBED, answer])
     monkeypatch.setattr(stub.websockets, "connect", AsyncMock(side_effect=[silent, healthy]))
     first = make_lambda_context("first")
     first.get_remaining_time_in_millis = lambda: 600
@@ -133,8 +135,8 @@ def test_call_after_a_timeout_gets_its_answer_on_a_new_connection(reset_global_s
 
 def test_stale_connection_is_aborted_when_the_stub_reconnects(reset_global_state, monkeypatch):
     stub = reset_global_state
-    old = Socket([ACK, SUBSCRIBED, answer("first")])
-    new = Socket([ACK, SUBSCRIBED, answer("second")])
+    old = Socket([ACK, SUBSCRIBED, answer])
+    new = Socket([ACK, SUBSCRIBED, answer])
     monkeypatch.setattr(stub.websockets, "connect", AsyncMock(side_effect=[old, new]))
     monkeypatch.setattr(stub, "WEBSOCKET_STALE_TIMEOUT", 0)
 
@@ -403,9 +405,10 @@ def test_returns_none_on_timeout(reset_global_state):
     assert result is None
 
 
-def failed_answer(request_id):
+def failed_answer(sent):
+    """The local server's failure for the stub's first request."""
     event = {
-        "requestId": request_id,
+        "requestId": sent_events(sent)[0]["requestId"],
         "success": False,
         "error": "Unauthorized",
         "errorType": "AuthError",
@@ -430,7 +433,7 @@ def failed_answer(request_id):
 )
 def test_failed_handler_answers_an_http_request_with_500(reset_global_state, monkeypatch, event):
     stub = reset_global_state
-    ws = Socket([ACK, SUBSCRIBED, failed_answer("req-123")])
+    ws = Socket([ACK, SUBSCRIBED, failed_answer])
     monkeypatch.setattr(stub.websockets, "connect", AsyncMock(return_value=ws))
 
     result = stub.handler(event, make_lambda_context())
@@ -481,13 +484,26 @@ def test_failed_handler_fails_the_lambda_for_every_other_caller(
     reset_global_state, monkeypatch, event
 ):
     stub = reset_global_state
-    ws = Socket([ACK, SUBSCRIBED, failed_answer("req-123")])
+    ws = Socket([ACK, SUBSCRIBED, failed_answer])
     monkeypatch.setattr(stub.websockets, "connect", AsyncMock(return_value=ws))
 
     with pytest.raises(Exception, match=r"^Unauthorized$") as error:
         stub.handler(event, make_lambda_context())
 
     assert type(error.value).__name__ == "AuthError"
+
+
+def test_retried_event_does_not_take_an_earlier_attempts_answer(reset_global_state, monkeypatch):
+    """Every stub hears every answer, and AWS sends a retry with the first attempt's request id."""
+    stub = reset_global_state
+    ws = Socket([ACK, SUBSCRIBED, failed_answer, failed_answer, answer])
+    monkeypatch.setattr(stub.websockets, "connect", AsyncMock(return_value=ws))
+    event = {"source": "aws.events"}
+
+    with pytest.raises(Exception, match=r"^Unauthorized$"):
+        stub.handler(event, make_lambda_context("same-id"))
+
+    assert stub.handler(event, make_lambda_context("same-id")) == OK
 
 
 def refuse_connection():
@@ -508,7 +524,7 @@ class BrokenSocket(Socket):
 
     async def recv(self):
         if self.frames:
-            return self.frames.pop(0)
+            return await super().recv()
         raise ConnectionError("connection lost")
 
 
@@ -657,10 +673,14 @@ def test_publishes_correct_request_message(
 
     assert channel == "/stelvio/test-app/dev/in"
 
+    # The bridge's own id for this attempt; the handler's context keeps the one AWS gave
+    attempt_id = message["requestId"]
+    assert attempt_id != "req-123"
+
     # Verify complete message structure
     expected_message = {
-        "requestId": "req-123",
-        "invoke_id": "req-123",
+        "requestId": attempt_id,
+        "invoke_id": attempt_id,
         "endpointId": "test_endpoint_id",
         "functionName": "test_function",
         "lambdaEnv": lambda_env,
@@ -703,7 +723,7 @@ def test_waits_for_the_functions_remaining_time_and_caps_it_for_http(
     ):
         assert stub.handler(event, context) == OK
 
-    mock_wait.assert_called_once_with(mock_ws, "req-123", timeout=pytest.approx(expected))
+    mock_wait.assert_called_once_with(mock_ws, ANY, timeout=pytest.approx(expected))
 
 
 @patch("stelvio.bridge.remote.stub.function_stub.wait_for_response", new_callable=AsyncMock)
@@ -767,19 +787,22 @@ def test_chunked_response_gets_reassembled(
 
     # Create large response that will be chunked
     large_data = "x" * (MAX_CHUNK_SIZE * 2)
-    complete_response = {
-        "requestId": "req-123",
-        "success": True,
-        "result": json.dumps({"statusCode": 200, "body": large_data}),
-    }
+    chunks = []
 
-    # Split response into chunks (simulating what dev server would do)
-    chunks = split_message(complete_response, "req-123")
-    assert len(chunks) > 1  # Verify it actually gets chunked
+    async def next_chunk():
+        """What the dev server would send"""
+        if not chunks:
+            request_id = mock_publish.call_args.args[2]["requestId"]
+            complete_response = {
+                "requestId": request_id,
+                "success": True,
+                "result": json.dumps({"statusCode": 200, "body": large_data}),
+            }
+            chunks.extend(split_message(complete_response, request_id))
+            assert len(chunks) > 1  # Verify it actually gets chunked
+        return json.dumps({"type": "data", "event": json.dumps(chunks.pop(0))})
 
-    # Mock recv to return chunks as AppSync data events
-    chunk_events = [json.dumps({"type": "data", "event": json.dumps(chunk)}) for chunk in chunks]
-    mock_ws.recv = AsyncMock(side_effect=chunk_events)
+    mock_ws.recv = next_chunk
 
     event = {"httpMethod": "GET"}
     context = make_lambda_context()
