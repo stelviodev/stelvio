@@ -504,13 +504,14 @@ class CommandRun:
             self._push_trigger.set()
 
     def stop_partial_push(self) -> None:
-        """Stop the partial push thread."""
+        """Stop the partial push thread, and wait for a push in progress: it holds older state
+        and must not land after the final one."""
         if self._push_stop:
             self._push_stop.set()
         if self._push_trigger:
             self._push_trigger.set()  # Wake thread so it can see stop signal
         if self._push_thread:
-            self._push_thread.join(timeout=2.0)
+            self._push_thread.join()
             self._push_thread = None
 
     def _partial_push_loop(self, interval: float) -> None:

@@ -3,6 +3,7 @@
 import itertools
 import json
 import threading
+import time
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -64,6 +65,7 @@ class FakeHome:
         self.uploads: list[tuple[str, bytes]] = []
         self.failed_uploads: list[str] = []
         self._failures: list[_Failure] = []
+        self._next_write_takes = 0.0
         self._changed = threading.Condition()
 
     def fail(
@@ -77,6 +79,9 @@ class FakeHome:
     ) -> None:
         """Raise `error` for keys under `prefix`; with `after`, once storage has done the work."""
         self._failures.append(_Failure(operation, prefix, error, once, after))
+
+    def slow_down_next_write(self, seconds: float) -> None:
+        self._next_write_takes = seconds
 
     @contextmanager
     def _operation(self, operation: str, key: str) -> Iterator[None]:
@@ -124,9 +129,13 @@ class FakeHome:
             return True
 
     def write_file(self, key: str, local_path: Path) -> None:
+        data = local_path.read_bytes()
+        seconds, self._next_write_takes = self._next_write_takes, 0.0
+        if seconds:
+            time.sleep(seconds)
         with self._operation("write", key):
-            self.files[key] = local_path.read_bytes()
-            self.uploads.append((key, self.files[key]))
+            self.files[key] = data
+            self.uploads.append((key, data))
 
     def delete_file(self, key: str) -> None:
         with self._operation("delete", key):

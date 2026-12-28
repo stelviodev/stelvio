@@ -664,6 +664,22 @@ def test_failed_background_save_is_tried_again_and_does_not_stop_the_deploy(
     assert stlv(*DEPLOY).exit_code == 0
 
 
+def test_slow_background_save_never_replaces_the_last_one(stlv, home, pulumi) -> None:
+    def script(stack: FakeStack) -> None:
+        stack.save("orders")
+        home.slow_down_next_write(2.5)  # a run once waited 2 s for it
+        stack.finish("orders")
+        _let_the_background_save_run()
+        stack.save("orders", "emails")
+
+    pulumi.script = script
+
+    stlv(*DEPLOY)
+    home.wait_until(lambda: ["orders"] in _uploaded_states(home))
+
+    assert resource_names(home.files[STATE]) == ["orders", "emails"]
+
+
 # --- What the first run in an account or environment sets up ---
 
 
