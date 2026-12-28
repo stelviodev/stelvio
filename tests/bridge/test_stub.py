@@ -88,7 +88,6 @@ def test_handler_recovers_after_a_failed_reconnect(reset_global_state, monkeypat
         "connect",
         AsyncMock(side_effect=[old, ConnectionError("Connection failed"), healthy]),
     )
-    monkeypatch.setattr(stub, "WEBSOCKET_STALE_TIMEOUT", 0)
 
     assert stub.handler({}, make_lambda_context("first")) == OK
     failed = stub.handler(HTTP_GET, make_lambda_context("second"))
@@ -155,18 +154,18 @@ def test_refused_request_fails_at_once_and_the_next_call_works(reset_global_stat
     assert stub.handler({}, make_lambda_context("second")) == OK
 
 
-def test_stale_connection_is_aborted_when_the_stub_reconnects(reset_global_state, monkeypatch):
+def test_connection_that_still_answers_is_kept_for_hours(reset_global_state, monkeypatch):
     stub = reset_global_state
-    old = Socket([ACK, SUBSCRIBED, answer])
-    new = Socket([ACK, SUBSCRIBED, answer])
-    monkeypatch.setattr(stub.websockets, "connect", AsyncMock(side_effect=[old, new]))
-    monkeypatch.setattr(stub, "WEBSOCKET_STALE_TIMEOUT", 0)
-
+    ws = Socket([ACK, SUBSCRIBED, answer, ACK, answer])
+    connect = AsyncMock(return_value=ws)
+    monkeypatch.setattr(stub.websockets, "connect", connect)
     assert stub.handler({}, make_lambda_context("first")) == OK
+    now = time.time
+    monkeypatch.setattr(time, "time", lambda: now() + 12 * 3600)
+
     assert stub.handler({}, make_lambda_context("second")) == OK
-    old.transport.abort.assert_called_once_with()
-    assert_subscribed(old)
-    assert_subscribed(new)
+
+    connect.assert_awaited_once()
 
 
 @pytest.fixture
@@ -529,7 +528,6 @@ def test_creates_new_connection_when_closed(mock_connect, reset_global_state):
     closed_ws.close_code = 1000  # Normal closure
     closed_ws.transport = MagicMock(spec=asyncio.Transport)
     stub._ws_connection = closed_ws
-    stub._last_connected = time.time()
 
     new_ws = AsyncMock()
     new_ws.close_code = None

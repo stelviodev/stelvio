@@ -64,7 +64,6 @@ def reset_global_state(stub_env_vars, mock_stlv_chunking):
     # Reset before test
     function_stub._event_loop = None
     function_stub._ws_connection = None
-    function_stub._last_connected = None
     function_stub._subscribed = False
     function_stub._response_chunk_buffers = {}
 
@@ -73,6 +72,5 @@ def reset_global_state(stub_env_vars, mock_stlv_chunking):
     # Reset after test
     function_stub._event_loop = None
     function_stub._ws_connection = None
-    function_stub._last_connected = None
     function_stub._subscribed = False
     function_stub._response_chunk_buffers = {}
