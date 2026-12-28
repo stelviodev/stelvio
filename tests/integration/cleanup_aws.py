@@ -33,7 +33,7 @@ _DELETION_PHASES = [
     ("API Gateway REST APIs", ["apigateway"]),
     ("IAM roles and policies", ["iam-role", "iam-policy"]),
     ("ACM certificates and SES", ["acm", "ses-identity", "ses-config-set"]),
-    # Records before zones: a delegation that outlives its zone can be taken over
+    # Records before zones: _delete_route53_zone keeps a zone that is still delegated
     ("Route53 records", ["route53"]),
     ("Route53 zones", ["route53-zone"]),
 ]
@@ -807,8 +807,13 @@ def _delete_route53_record(session: boto3.Session, r: DiscoveredResource) -> Non
 def _delete_route53_zone(session: boto3.Session, r: DiscoveredResource) -> None:
     client = session.client("route53")
     zone_id = r.arn.rsplit("/", 1)[-1]
-    # Route 53 deletes a zone only once it holds nothing but its own NS and SOA.
     paginator = client.get_paginator("list_resource_record_sets")
+    # A zone that stays is found again by the next cleanup; a delegation to a deleted zone
+    # would answer for a name nobody holds.
+    for page in paginator.paginate(HostedZoneId=os.environ["STLV_TEST_DNS_ZONE_ID"]):
+        if any((rrs["Name"], rrs["Type"]) == (r.name, "NS") for rrs in page["ResourceRecordSets"]):
+            raise RuntimeError(f"kept, the test zone still delegates {r.name} to it")
+    # Route 53 deletes a zone only once it holds nothing but its own NS and SOA.
     changes = [
         {"Action": "DELETE", "ResourceRecordSet": rrs}
         for page in paginator.paginate(HostedZoneId=zone_id)

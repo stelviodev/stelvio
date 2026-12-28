@@ -176,12 +176,11 @@ def root_zone(dns_domain, dns_zone_id):
 
     try:
         change_delegation("CREATE")
-        try:
-            yield name, zone_id
-        finally:
-            change_delegation("DELETE")
+        yield name, zone_id
     finally:
-        route53.delete_hosted_zone(Id=zone_id)
+        change_delegation("DELETE")
+    # Not in a finally: a zone whose delegation may still be there stays, for cleanup.py --names.
+    route53.delete_hosted_zone(Id=zone_id)
 
 
 # ACM can take ~1 minute to expose the DNS validation CNAME.
