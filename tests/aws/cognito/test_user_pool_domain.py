@@ -1,5 +1,5 @@
 import pulumi
-import pytest
+from pytest import raises
 
 from stelvio.aws.cognito.types import UserPoolConfig
 from stelvio.aws.cognito.user_pool import UserPool
@@ -20,47 +20,47 @@ CERT_ARN = (
 
 
 def test_empty_domain_rejected():
-    with pytest.raises(ValueError, match="Domain cannot be empty"):
+    with raises(ValueError, match="Domain cannot be empty"):
         UserPool("users", usernames=["email"], domain="")
 
 
 def test_whitespace_domain_rejected():
-    with pytest.raises(ValueError, match="Domain cannot be empty"):
+    with raises(ValueError, match="Domain cannot be empty"):
         UserPool("users", usernames=["email"], domain="   ")
 
 
 def test_uppercase_prefix_rejected():
-    with pytest.raises(ValueError, match="Invalid prefix domain"):
+    with raises(ValueError, match="Invalid prefix domain"):
         UserPool("users", usernames=["email"], domain="MyApp")
 
 
 def test_prefix_starting_with_hyphen_rejected():
-    with pytest.raises(ValueError, match="Invalid prefix domain"):
+    with raises(ValueError, match="Invalid prefix domain"):
         UserPool("users", usernames=["email"], domain="-myapp")
 
 
 def test_prefix_ending_with_hyphen_rejected():
-    with pytest.raises(ValueError, match="Invalid prefix domain"):
+    with raises(ValueError, match="Invalid prefix domain"):
         UserPool("users", usernames=["email"], domain="myapp-")
 
 
 def test_custom_domain_empty_label_rejected():
-    with pytest.raises(ValueError, match="Invalid custom domain"):
+    with raises(ValueError, match="Invalid custom domain"):
         UserPool("users", usernames=["email"], domain="auth..example.com")
 
 
 def test_custom_domain_label_starting_with_hyphen_rejected():
-    with pytest.raises(ValueError, match="Invalid custom domain"):
+    with raises(ValueError, match="Invalid custom domain"):
         UserPool("users", usernames=["email"], domain="-auth.example.com")
 
 
 def test_custom_domain_label_with_a_newline_rejected():
-    with pytest.raises(ValueError, match="Invalid custom domain"):
+    with raises(ValueError, match="Invalid custom domain"):
         UserPool("users", usernames=["email"], domain="auth\n.example.com")
 
 
 def test_validation_via_config_dataclass():
-    with pytest.raises(ValueError, match="Domain cannot be empty"):
+    with raises(ValueError, match="Domain cannot be empty"):
         UserPoolConfig(usernames=["email"], domain="")
 
 
@@ -297,7 +297,7 @@ def test_custom_domain_resources_populated(pulumi_mocks, app_context_with_dns):
 def test_custom_domain_without_dns_raises_error():
     pool = UserPool("users", usernames=["email"], domain="auth.myapp.com")
 
-    with pytest.raises(DnsProviderNotConfiguredError, match="requires a DNS provider"):
+    with raises(DnsProviderNotConfiguredError, match="requires a DNS provider"):
         pool._create_resources()
 
 

@@ -2,7 +2,7 @@ import json
 import re
 
 import pulumi
-import pytest
+from pytest import fixture, mark, param, raises
 
 from stelvio.aws.cloudfront import CloudFrontDistribution, Router
 from stelvio.aws.s3 import Bucket, S3StaticWebsite
@@ -12,22 +12,22 @@ from ...conftest import TP
 from ..conftest import assert_urn
 from ..pulumi_mocks import ACCOUNT_ID, DEFAULT_REGION, R, provider_urn, tid, tn
 
-pytestmark = pytest.mark.usefixtures("project_cwd")
+pytestmark = mark.usefixtures("project_cwd")
 
 
-@pytest.fixture
+@fixture
 def mock_s3_bucket(pulumi_mocks, app_context_with_dns):
     """Create a mock S3 bucket for CloudFront tests"""
     return Bucket(name="test-bucket")
 
 
-@pytest.fixture
+@fixture
 def mock_s3_bucket_no_dns(pulumi_mocks, app_context_without_dns):
     """Create a mock S3 bucket for CloudFront tests (without DNS)"""
     return Bucket(name="test-bucket")
 
 
-@pytest.mark.parametrize("price_class", ["PriceClass_100", "PriceClass_200", "PriceClass_All"])
+@mark.parametrize("price_class", ["PriceClass_100", "PriceClass_200", "PriceClass_All"])
 def test_cloudfront_distribution_price_class(
     price_class, pulumi_mocks, app_context_with_dns, mock_s3_bucket
 ):
@@ -305,7 +305,7 @@ def test_cloudfront_distribution_raises_without_dns(mock_s3_bucket_no_dns):
         custom_domain="cdn-nodns.example.com",
     )
 
-    with pytest.raises(DnsProviderNotConfiguredError, match="DNS not configured"):
+    with raises(DnsProviderNotConfiguredError, match="DNS not configured"):
         _ = distribution.resources
 
 
@@ -316,19 +316,17 @@ def _router(domain: str) -> Router:
 
 
 _CUSTOM_DOMAIN_COMPONENTS = [
-    pytest.param(
+    param(
         lambda domain: CloudFrontDistribution("cdn", Bucket("b"), custom_domain=domain),
         id="cloudfront",
     ),
-    pytest.param(_router, id="router"),
-    pytest.param(
-        lambda domain: S3StaticWebsite("site", custom_domain=domain), id="static-website"
-    ),
+    param(_router, id="router"),
+    param(lambda domain: S3StaticWebsite("site", custom_domain=domain), id="static-website"),
 ]
 
 
-@pytest.mark.parametrize("build", _CUSTOM_DOMAIN_COMPONENTS)
-@pytest.mark.parametrize(
+@mark.parametrize("build", _CUSTOM_DOMAIN_COMPONENTS)
+@mark.parametrize(
     ("domain", "error", "match"),
     [
         (
@@ -347,18 +345,18 @@ _CUSTOM_DOMAIN_COMPONENTS = [
     ],
 )
 def test_custom_domain_rejected_at_definition(build, domain, error, match, pulumi_mocks):
-    with pytest.raises(error, match=f"^{re.escape(match)}$"):
+    with raises(error, match=f"^{re.escape(match)}$"):
         build(domain)
 
 
-@pytest.mark.parametrize("build", _CUSTOM_DOMAIN_COMPONENTS)
-@pytest.mark.parametrize("domain", ["", None, "*.example.com", "app.example.com"])
+@mark.parametrize("build", _CUSTOM_DOMAIN_COMPONENTS)
+@mark.parametrize("domain", ["", None, "*.example.com", "app.example.com"])
 def test_custom_domain_accepted(build, domain, pulumi_mocks):
     assert build(domain).custom_domain == domain
 
 
-@pytest.mark.parametrize("build", _CUSTOM_DOMAIN_COMPONENTS)
-@pytest.mark.parametrize("domain", [None, "*.example.com"])
+@mark.parametrize("build", _CUSTOM_DOMAIN_COMPONENTS)
+@mark.parametrize("domain", [None, "*.example.com"])
 def test_url_is_the_distribution_domain_without_a_single_host(
     build, domain, pulumi_mocks, app_context_with_dns, registered_outputs
 ):
@@ -377,7 +375,7 @@ def test_url_is_the_distribution_domain_without_a_single_host(
     assert urls == [f"https://{tid(distribution.name)}.cloudfront.net"]
 
 
-@pytest.mark.parametrize("build", _CUSTOM_DOMAIN_COMPONENTS)
+@mark.parametrize("build", _CUSTOM_DOMAIN_COMPONENTS)
 def test_empty_custom_domain_deploys_without_a_domain(
     build, pulumi_mocks, app_context_with_dns, mock_dns
 ):
@@ -393,7 +391,7 @@ def test_empty_custom_domain_deploys_without_a_domain(
     assert "aliases" not in distribution.inputs
 
 
-@pytest.mark.parametrize("build", _CUSTOM_DOMAIN_COMPONENTS)
+@mark.parametrize("build", _CUSTOM_DOMAIN_COMPONENTS)
 def test_custom_domain_acm_uses_us_east_1_provider(
     build, pulumi_mocks, app_context_with_dns_eu_west
 ):
@@ -417,7 +415,7 @@ def test_custom_domain_acm_uses_us_east_1_provider(
     assert validation.provider == provider_urn("stelvio-aws-us-east-1")
 
 
-@pytest.mark.parametrize("build", _CUSTOM_DOMAIN_COMPONENTS)
+@mark.parametrize("build", _CUSTOM_DOMAIN_COMPONENTS)
 def test_custom_domain_acm_skips_provider_when_already_us_east_1(
     build, pulumi_mocks, app_context_with_dns
 ):
