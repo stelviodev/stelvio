@@ -236,3 +236,40 @@ def test_route53_subclass_decides_its_own_root_record(pulumi_mocks, example_com_
             "ttl": 77,
         },
     )
+
+
+def test_own_adapter_gets_the_customized_record_arguments_untouched(pulumi_mocks):
+    calls = {}
+
+    class OwnDns(CloudflareDns):
+        def create_record(self, *args, proxied=False, opts=None, **record):
+            calls[record["resource_name"]] = {"args": args, "proxied": proxied, **record}
+            return super().create_record(*args, **record, opts=opts)
+
+    set_dns(OwnDns(zone_id="cf-zone"))
+
+    # A callable that leaves ttl out leaves it to the adapter.
+    _deploy_router(
+        "www.example.com",
+        customize={
+            "record": lambda props: {
+                "record_type": props["record_type"],
+                "value": "target.example.net",
+                "proxied": True,
+            }
+        },
+    )
+
+    assert calls[TP + "site-cloudfront-record"] == {
+        "args": (),
+        "proxied": True,
+        "resource_name": TP + "site-cloudfront-record",
+        "name": "www.example.com",
+        "record_type": "CNAME",
+        "value": "target.example.net",
+    }
+
+
+def test_route53_rejects_an_unknown_record_argument(pulumi_mocks, example_com_zone):
+    with raises(TypeError, match="proxied"):
+        _deploy_router("example.com", customize={"record": {"proxied": True}})

@@ -162,7 +162,7 @@ class ApiDomain(Component[ApiDomainResources, ApiDomainCustomizationDict]):
             opts=domain_opts,
         )
 
-        # 3. Point DNS at the API Gateway regional domain (CNAME).
+        # 3. Point DNS at the API Gateway regional domain.
         dns_record = self._create_dns_record(dns, custom_domain)
 
         return ApiDomainResources(
