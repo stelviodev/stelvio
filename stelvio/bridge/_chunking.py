@@ -24,7 +24,7 @@ APPSYNC_ACK_TIMEOUT = 10
 # 200KB chunk size (leaves ~40KB for AppSync overhead/metadata)
 MAX_CHUNK_SIZE = 200_000
 
-# Timeout for incomplete chunk transfers (30 seconds)
+# An incomplete transfer is dropped this many seconds after its last chunk
 CHUNK_TIMEOUT = 30
 
 # The deployed function's own values the dev stub sends and the local side copies into the
@@ -97,7 +97,7 @@ class ChunkBuffer:
     request_id: str
     total_chunks: int
     chunks: dict[int, str] = field(default_factory=dict)
-    created_at: float = field(default_factory=time.time)
+    last_chunk_at: float = field(default_factory=time.time)
 
     @property
     def is_complete(self) -> bool:
@@ -197,6 +197,7 @@ def reassemble_chunk(chunk: dict, buffers: dict[str, ChunkBuffer]) -> tuple[dict
 
     # Store the chunk (handles duplicates by overwriting)
     buffer.chunks[chunk_index] = payload
+    buffer.last_chunk_at = time.time()
 
     # Check if complete
     if buffer.is_complete:
@@ -226,7 +227,7 @@ def cleanup_stale_buffers(buffers: dict[str, ChunkBuffer]) -> list[str]:
     stale_ids = []
 
     for chunk_id, buffer in list(buffers.items()):
-        if now - buffer.created_at > CHUNK_TIMEOUT:
+        if now - buffer.last_chunk_at > CHUNK_TIMEOUT:
             stale_ids.append(chunk_id)
             del buffers[chunk_id]
 

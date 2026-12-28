@@ -1,12 +1,11 @@
 import json
-import time
+from types import SimpleNamespace
 
 import pytest
 
+from stelvio.bridge import _chunking
 from stelvio.bridge._chunking import (
-    CHUNK_TIMEOUT,
     MAX_CHUNK_SIZE,
-    ChunkBuffer,
     cleanup_stale_buffers,
     reassemble_chunk,
     split_message,
@@ -151,27 +150,20 @@ def test_chunks_reassemble_when_received_out_of_order():
 # === Edge case: stale buffer cleanup prevents memory leaks ===
 
 
-def test_stale_incomplete_transfers_get_cleaned_up():
-    old_buffer = ChunkBuffer(
-        chunk_id="stale-transfer",
-        request_id="req-abandoned",
-        total_chunks=5,
-        chunks={0: "partial"},
-        created_at=time.time() - CHUNK_TIMEOUT - 1,
-    )
-    recent_buffer = ChunkBuffer(
-        chunk_id="active-transfer",
-        request_id="req-active",
-        total_chunks=3,
-        chunks={0: "partial"},
-        created_at=time.time(),
-    )
-    buffers = {
-        "stale-transfer": old_buffer,
-        "active-transfer": recent_buffer,
-    }
+def test_incomplete_transfer_is_dropped_30_s_after_its_last_chunk(monkeypatch):
+    clock = SimpleNamespace(time=lambda: clock.now, now=0)
+    monkeypatch.setattr(_chunking, "time", clock)
+    first, second, _third = split_message({"data": "x" * (2 * MAX_CHUNK_SIZE)}, "req-1")
+    buffers = {}
 
+    reassemble_chunk(first, buffers)
+    clock.now = 25
+    reassemble_chunk(second, buffers)
+    # Each chunk of a slow upload counts as a sign of life
+    clock.now = 55
     cleanup_stale_buffers(buffers)
+    assert list(buffers) == [first["chunkId"]]
 
-    assert "stale-transfer" not in buffers
-    assert "active-transfer" in buffers
+    clock.now = 56
+    cleanup_stale_buffers(buffers)
+    assert buffers == {}
