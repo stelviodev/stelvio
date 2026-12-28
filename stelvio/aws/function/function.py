@@ -12,6 +12,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
+from decimal import Decimal
 from functools import cached_property
 from hashlib import sha256
 from pathlib import Path
@@ -377,14 +378,8 @@ class Function(
         event = data.get("event", "null")
         event = json.loads(event) if isinstance(event, str) else event
 
-        path = event.get("event", {}).get("path")
-        raw_path = event.get("event", {}).get("rawPath")
-        display_path = path or raw_path or "N/A"
-        method = event.get("event", {}).get("httpMethod")
-        context_method = (
-            event.get("event", {}).get("requestContext", {}).get("http", {}).get("method")
-        )
-        display_method = method or context_method or "N/A"
+        lambda_event = event.get("event", {})
+        display_method, display_path = _request_line(lambda_event)
         handler_name = f"{handler_file}:{handler_function_name}"
 
         def _error_result(exc: BaseException) -> BridgeInvocationResult:
@@ -435,9 +430,10 @@ class Function(
             success = None
             error = None
             try:
-                success = await asyncio.get_running_loop().run_in_executor(
-                    _DEV_HANDLER_EXECUTOR, function, event.get("event", {}), lambda_context
+                returned = await asyncio.get_running_loop().run_in_executor(
+                    _DEV_HANDLER_EXECUTOR, function, lambda_event, lambda_context
                 )
+                success = _as_lambda_json(returned)
             except (Exception, SystemExit) as e:
                 error = e
             end_time = time.perf_counter()
@@ -449,7 +445,7 @@ class Function(
             process_time_local=float(run_time * 1000),
             request_path=display_path,
             request_method=display_method,
-            status_code=success.get("statusCode", -1) if success else -1,
+            status_code=success.get("statusCode", -1) if isinstance(success, dict) else -1,
             handler_name=handler_name,
         )
 
@@ -696,6 +692,36 @@ def _extract_links_property_mappings(linkables: Sequence[Link | Linkable]) -> di
     # Like the env vars, only links with properties: a permissions-only Link may share a
     # linked component's name and must not replace that component's entry.
     return {link.name: list(link.properties) for link in link_objects if link.properties}
+
+
+def _request_line(lambda_event: object) -> tuple[str, str]:
+    """The HTTP method and path for the dev server's log, "N/A" where the event has none."""
+    event = lambda_event if isinstance(lambda_event, dict) else {}
+    request_context = event.get("requestContext")
+    http = request_context.get("http") if isinstance(request_context, dict) else None
+    context_method = http.get("method") if isinstance(http, dict) else None
+    method = event.get("httpMethod") or context_method or "N/A"
+    path = event.get("path") or event.get("rawPath") or "N/A"
+    return str(method), str(path)
+
+
+# Lambda's own errorType for a result it can't write as JSON; the caller sees this name
+_MarshalError = type("Runtime.MarshalError", (Exception,), {})
+
+
+def _as_lambda_json(returned: object) -> object:
+    """What the caller of a deployed Lambda gets for this handler result."""
+
+    def decimal_to_number(value: object) -> int | float:
+        if not isinstance(value, Decimal):
+            raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+        # shortcut: a fraction keeps 17 digits, Lambda keeps all; needs a raw-JSON encoder
+        return int(value) if value == value.to_integral_value() else float(value)
+
+    try:
+        return json.loads(json.dumps(returned, default=decimal_to_number))
+    except Exception as e:
+        raise _MarshalError(f"Unable to marshal response: {e}") from e
 
 
 @contextmanager

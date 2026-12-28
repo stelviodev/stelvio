@@ -104,7 +104,7 @@ async def publish(  # noqa: PLR0913
     event_data = json.loads(message["event"])
     request_id = event_data["invoke_id"]
 
-    if result.success_result is not None:
+    if result.error_result is None:
         response = {"requestId": request_id, "success": True, "result": result.success_result}
     else:
         response = {
@@ -155,6 +155,8 @@ def log_invocation(result: BridgeInvocationResult) -> None:
     if result.error_result is None:
         if status_code == NOT_A_TEAPOT:
             status_code = "❌🫖"
+        elif status_code == -1:
+            status_code = "[bold green]OK[/bold green] "
         else:
             status_code = str(status_code)
             match status_code[0]:

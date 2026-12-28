@@ -1,0 +1,134 @@
+"""One dev-mode invocation end to end: the stub Lambda's `handler`, the `stlv dev` listener and
+the user's handler file, joined by an in-memory AppSync. Asserts what AWS gets back."""
+
+import asyncio
+import json
+from collections import defaultdict
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pulumi
+from pytest import fixture, mark, param
+
+from stelvio.aws.function import Function
+from stelvio.bridge.local import listener
+from stelvio.bridge.remote.infrastructure import AppSyncResource
+
+pytestmark = mark.usefixtures("project_cwd", "pulumi_mocks", "dev_mode_context")
+
+
+class AppSync:
+    """Delivers each published event to the subscribers of its channel."""
+
+    def __init__(self):
+        self.subscribers = defaultdict(list)
+
+    async def connect(self, *_args, **_kwargs):
+        return Connection(self)
+
+
+class Connection:
+    close_code = None
+
+    def __init__(self, appsync):
+        self.appsync = appsync
+        self.frames = asyncio.Queue()
+        self.transport = MagicMock(spec=asyncio.Transport)
+
+    async def send(self, raw):
+        message = json.loads(raw)
+        match message["type"]:
+            case "connection_init":
+                self.frames.put_nowait('{"type": "connection_ack"}')
+            case "subscribe":
+                self.appsync.subscribers[message["channel"]].append(self)
+                ack = {"type": "subscribe_success", "id": message["id"]}
+                self.frames.put_nowait(json.dumps(ack))
+            case "publish":
+                for event in message["events"]:
+                    for subscriber in self.appsync.subscribers[message["channel"]]:
+                        subscriber.frames.put_nowait(json.dumps({"type": "data", "event": event}))
+
+    async def recv(self):
+        return await self.frames.get()
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        return await self.recv()
+
+
+@fixture
+def invoke(reset_global_state, monkeypatch, project_cwd):
+    """Invoke the stub of a Function with this handler source while `stlv dev` runs."""
+    stub = reset_global_state
+    appsync = AppSync()
+    loop = asyncio.new_event_loop()
+    config = AppSyncResource(api_id="id", http_endpoint="h", realtime_endpoint="r", api_key="k")
+    monkeypatch.setattr(stub, "_event_loop", loop)
+    monkeypatch.setattr(stub.websockets, "connect", appsync.connect)
+    monkeypatch.setattr(listener, "discover_or_create_appsync", lambda *_: config)
+    server = loop.create_task(listener.main("us-east-1", "default", stub.APP_NAME, stub.STAGE))
+
+    async def server_subscribed():
+        while not appsync.subscribers:
+            await asyncio.sleep(0)
+
+    loop.run_until_complete(asyncio.wait_for(server_subscribed(), timeout=5))
+
+    def invoke(source, event):
+        (project_cwd / "functions/job.py").write_text(source)
+        function = Function("job", handler="functions/job.main")
+
+        @pulumi.runtime.test
+        def deploy():
+            return function.resources
+
+        deploy()
+        monkeypatch.setattr(stub, "ENDPOINT_ID", function._dev_endpoint_id)
+        context = SimpleNamespace(
+            aws_request_id="req-1",
+            _epoch_deadline_time_in_ms=0,
+            get_remaining_time_in_millis=lambda: 3_000,
+        )
+        return stub.handler(event, context)
+
+    yield invoke
+
+    server.cancel()
+    loop.run_until_complete(asyncio.gather(server, return_exceptions=True))
+    loop.close()
+
+
+@mark.parametrize(
+    ("returned", "expected"),
+    [
+        ("None", None),
+        ("''", ""),
+        ("'done'", "done"),
+        ("[1, 2]", [1, 2]),
+        ("{'batchItemFailures': []}", {"batchItemFailures": []}),
+        param(
+            "{'price': Decimal('1.5'), 'count': Decimal('12345678901234567890123456789012')}",
+            {"price": 1.5, "count": 12345678901234567890123456789012},
+            id="decimals",
+        ),
+    ],
+)
+def test_result_reaches_the_caller_as_lambda_would_return_it(invoke, capsys, returned, expected):
+    source = f"from decimal import Decimal\ndef main(event, context):\n    return {returned}\n"
+
+    result = invoke(source, {"job": "nightly"})
+
+    assert result == expected
+    assert type(result) is type(expected)
+    assert "OK" in capsys.readouterr().out
+
+
+@mark.parametrize("event", [None, "text", 7, ["a", "b"], {"path": 5, "requestContext": None}])
+def test_handler_gets_any_json_event(invoke, capsys, event):
+    source = "def main(event, context):\n    return {'got': event}\n"
+
+    assert invoke(source, event) == {"got": event}
+    assert "Traceback" not in capsys.readouterr().out
