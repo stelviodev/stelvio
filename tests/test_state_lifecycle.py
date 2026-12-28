@@ -254,6 +254,7 @@ def test_state_is_saved_when_nobody_reads_the_output_any_more(  # noqa: PLR0913
         end_reader_of(*dead)
         _ctrl_c()
         stack.save("orders", "emails")  # the resource in progress finishes
+        stack.summarize()
         raise _pulumi_fails("update canceled")
 
     pulumi.script = script
@@ -264,6 +265,25 @@ def test_state_is_saved_when_nobody_reads_the_output_any_more(  # noqa: PLR0913
     assert resource_names(home.files[STATE]) == ["orders", "emails"]
     assert LOCK not in home.files
     assert _work_folders(project) == []
+    [record] = keys(home.files, "update/")
+    assert json.loads(home.files[record])["errors"] == [str(_pulumi_fails("update canceled"))]
+
+
+def test_failed_last_save_says_why_when_nobody_reads_stdout_any_more(
+    stlv, home, pulumi, end_reader_of
+) -> None:
+    home.fail("write", "state/", ConnectionError("network down"))
+
+    def script(_stack: FakeStack) -> None:
+        end_reader_of("stdout")
+        raise _pulumi_fails("update canceled")
+
+    pulumi.script = script
+
+    result = stlv(*DEPLOY)
+
+    assert result.exit_code == 1
+    assert "✗ Could not save the state of 'dev' to S3: network down" in result.stderr.splitlines()
 
 
 # --- State that could not be saved ---

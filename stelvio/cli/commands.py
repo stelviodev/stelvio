@@ -7,7 +7,6 @@ from datetime import datetime
 from typing import NoReturn
 
 from pulumi.automation import CommandError
-from rich.console import Console
 from rich.markup import escape
 from rich.status import Status
 
@@ -24,6 +23,7 @@ from stelvio.cli.json_output import (
 )
 from stelvio.cli.state_rendering import format_state_tree_lines
 from stelvio.command_run import CommandRun, unlock
+from stelvio.console import Console
 from stelvio.provider import ProviderStore
 from stelvio.pulumi import _show_simple_error, print_operation_header
 from stelvio.rich_deployment_handler import RichDeploymentHandler
@@ -130,8 +130,7 @@ def _run_pulumi(
 ) -> CommandError | None:
     """Run a Pulumi operation and save the state it leaves. Returns the operation's error.
 
-    The error is shown after the save: with `| tee log`, Ctrl-C ends `tee` too, and printing to
-    nobody ends the run."""
+    The error is shown after the save, so that a print that fails can't skip it."""
     error: CommandError | None = None
     run.start_partial_push()
     try:

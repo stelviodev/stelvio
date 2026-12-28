@@ -17,7 +17,6 @@ from typing import NoReturn
 
 import click
 from platformdirs import user_log_dir
-from rich.console import Console
 from rich.logging import RichHandler
 from rich.markup import escape
 
@@ -41,6 +40,7 @@ from stelvio.cli.init_command import (
     stelvio_art,
 )
 from stelvio.command_run import get_environment_confirmation_info
+from stelvio.console import Console
 from stelvio.exceptions import (
     StateLockedError,
     StateNotSavedError,

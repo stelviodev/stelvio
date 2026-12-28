@@ -6,13 +6,14 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Literal, cast
 
 from pulumi.automation import DiffKind, EngineEvent, OpType
-from rich.console import Console, Group
+from rich.console import Group
 from rich.live import Live
 from rich.markup import escape
 from rich.spinner import Spinner
 from rich.text import Text
 
 from stelvio.component import ComponentRegistry
+from stelvio.console import Console
 from stelvio.rich_deployment_diffs import (
     _get_nested_value,
     format_property_diff_lines,
