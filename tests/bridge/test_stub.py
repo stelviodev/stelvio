@@ -525,6 +525,30 @@ def test_handlers_traceback_is_in_the_lambdas_log(reset_global_state, monkeypatc
     assert capsys.readouterr().out == "line 1\nline 2\n"
 
 
+def test_traceback_the_log_cannot_write_keeps_the_answer(reset_global_state, monkeypatch, capsys):
+    """Half an emoji, as in text a client cut, has no UTF-8 form."""
+
+    def cut_emoji_answer(sent):
+        event = {
+            "requestId": sent_events(sent)[0]["requestId"],
+            "success": False,
+            "error": "bad name \ud83d",
+            "errorType": "ValueError",
+            "stackTrace": ["ValueError: bad name \ud83d\n"],
+        }
+        return json.dumps({"type": "data", "event": json.dumps(event)})
+
+    stub = reset_global_state
+    ws = Socket([ACK, SUBSCRIBED, cut_emoji_answer])
+    monkeypatch.setattr(stub.websockets, "connect", AsyncMock(return_value=ws))
+
+    result = stub.handler({"httpMethod": "GET", "requestContext": {}}, make_lambda_context())
+
+    assert result["statusCode"] == 500
+    assert json.loads(result["body"])["error"] == "bad name \ud83d"
+    assert capsys.readouterr().out == "ValueError: bad name \\ud83d\n"
+
+
 def test_retried_event_does_not_take_an_earlier_attempts_answer(reset_global_state, monkeypatch):
     """Every stub hears every answer, and AWS sends a retry with the first attempt's request id."""
     stub = reset_global_state
