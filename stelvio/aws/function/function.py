@@ -14,6 +14,7 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
+from contextvars import Context, copy_context
 from dataclasses import dataclass
 from functools import cached_property
 from hashlib import sha256
@@ -86,7 +87,9 @@ if TYPE_CHECKING:
 logger = logging.getLogger("stelvio.aws.function")
 
 # Runner shuts down its default executor; dev handlers may remain blocked until CLI exit.
-_DEV_HANDLER_EXECUTOR = ThreadPoolExecutor(thread_name_prefix="stelvio-dev-handler")
+# One thread, as on Lambda: an installed package keeps what it opened, such as an sqlite connection
+# that only its own thread may use.
+_DEV_HANDLER_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="stelvio-dev-handler")
 
 
 @final
@@ -397,15 +400,11 @@ class Function(
             )
 
         # Every failure needs a reply, or the stub waits the Function's whole timeout for one
-        try:
-            new_environ = await self._get_environment_for_bridge_event()
-            resources_code = self._stlv_resources_code  # here, as it reads the links too
-        except BaseException as e:
-            # Ctrl+C cancels this task, and the second one is a KeyboardInterrupt. What else gets
-            # here is a link's own, a SystemExit or CancelledError too.
-            if isinstance(e, KeyboardInterrupt) or asyncio.current_task().cancelling():
-                raise
-            return _error_result(e)
+        # `copy_context`: Pulumi keeps its settings there
+        links, error = await _run_in_dev_worker(copy_context(), self._read_links)
+        if error is not None:
+            return _error_result(error)
+        new_environ, resources_code = links
         # Absent when the stub was deployed by an older Stelvio; not a dict only in a message
         # somebody else published. Only the stub's keys: nothing else in a bridge message may
         # reach the handler's env.
@@ -420,8 +419,8 @@ class Function(
         add_paths = [str(project_root / folder)] if folder else []
 
         with temporary_environment(new_environ, add_paths), _terminal_streams_restored():
-            success, error, run_time = await asyncio.get_running_loop().run_in_executor(
-                _DEV_HANDLER_EXECUTOR,
+            success, error, run_time = await _run_in_dev_worker(
+                Context(),  # its own, or what one call sets, such as decimal's, stays for the next
                 _import_and_run_handler,
                 self.config,
                 project_root,
@@ -438,6 +437,21 @@ class Function(
             status_code=success.get("statusCode", -1) if isinstance(success, dict) else -1,
             handler_name=handler_name,
         )
+
+    def _read_links(
+        self,
+    ) -> tuple[tuple[dict[str, str], CodeType | None] | None, BaseException | None]:
+        """What one call gets from the links, and the error of one that failed. For the worker
+        thread, on a loop of its own, as a link runs the user's code: on the loop of `stlv dev` its
+        SystemExit would end that, and it could take Ctrl+C for an error of its own."""
+
+        async def read() -> tuple[dict[str, str], CodeType | None]:
+            return await self._get_environment_for_bridge_event(), self._stlv_resources_code
+
+        try:
+            return asyncio.run(read()), None
+        except BaseException as e:
+            return None, e
 
     async def _get_environment_for_bridge_event(self) -> dict[str, str]:
         new_environ = {}
@@ -681,6 +695,12 @@ def _request_line(lambda_event: object) -> tuple[str, str]:
     return str(method), str(path)
 
 
+async def _run_in_dev_worker(call_context: Context, job: Callable, *args: object) -> tuple:
+    return await asyncio.get_running_loop().run_in_executor(
+        _DEV_HANDLER_EXECUTOR, call_context.run, job, *args
+    )
+
+
 def _import_and_run_handler(
     config: FunctionConfig, project_root: Path, resources_code: CodeType | None, event: dict
 ) -> tuple[object, BaseException | None, float]:
@@ -698,7 +718,7 @@ def _import_and_run_handler(
             _evict_project_modules(project_root)
             _install_stlv_resources(resources_code)
             module = _import_handler_module(config, project_root)
-        # Built here, not by the caller: it reads the AWS_LAMBDA_* values of the call's env
+        # In this `try`, as it fails on a context it can't read, and that needs a reply too
         context = LambdaContext(**event["context"])
         function = getattr(module, config.handler_function_name, None)
         if function is None:

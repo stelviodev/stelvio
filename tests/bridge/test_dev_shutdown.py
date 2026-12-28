@@ -20,6 +20,7 @@ from stelvio.bridge.local import listener
     "interrupt_phase",
     [
         "parent",
+        "links",
         "import",
         "own_signal_handlers",
         "own_alarm",

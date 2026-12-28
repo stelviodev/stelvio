@@ -6,6 +6,7 @@ import json
 import selectors
 import signal
 import sys
+from contextlib import suppress
 from pathlib import Path
 from threading import Event, get_ident
 
@@ -94,6 +95,10 @@ async def connect(_config):
 
 
 async def handler_environment():
+    if interrupt_phase == "links":
+        print("HANDLER_STARTED", flush=True)
+        with suppress(BaseException):  # a link's own code may take Ctrl+C for its error
+            await asyncio.Future()
     return {}
 
 

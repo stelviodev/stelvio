@@ -584,6 +584,36 @@ def test_package_first_imported_by_a_handler_file_can_set_signals_later(
         signal.signal(signal.SIGTERM, before)
 
 
+def test_decimal_precision_of_one_call_does_not_reach_the_next(dev):
+    """Each Function is its own Lambda on AWS, and here they share one process."""
+    dev.deploy(
+        "from decimal import Decimal, getcontext\n"
+        "def main(event, context):\n"
+        "    if event['round']:\n        getcontext().prec = 4\n"
+        "    return str(Decimal('1234.56') * 3)\n"
+    )
+
+    assert [dev.call({"round": True}), dev.call({"round": False})] == ["3704", "3703.68"]
+
+
+def test_package_keeps_a_connection_of_the_thread_that_opened_it(
+    dev, tmp_path_factory, monkeypatch
+):
+    packages = tmp_path_factory.mktemp("site-packages")
+    (packages / "db_cache.py").write_text("import sqlite3\ndb = sqlite3.connect(':memory:')\n")
+    monkeypatch.syspath_prepend(packages)
+    dev.deploy(
+        "import db_cache\n"
+        "def main(event, context):\n"
+        "    return db_cache.db.execute('select 7').fetchone()[0]\n"
+    )
+
+    try:
+        assert [dev.call({}) for _ in range(20)] == [7] * 20
+    finally:
+        sys.modules.pop("db_cache", None)
+
+
 def test_handler_that_leaves_its_loop_running_in_a_thread_gets_its_answer(invoke):
     source = (
         "import asyncio, threading\n"
@@ -596,20 +626,22 @@ def test_handler_that_leaves_its_loop_running_in_a_thread_gets_its_answer(invoke
     assert invoke(source, {}) == "done"
 
 
-def test_link_that_fails_at_call_time_fails_the_lambda(dev, capsys):
+@mark.parametrize("reads", [0, 1], ids=["for_the_env", "for_stlv_resources"])
+def test_link_that_fails_at_call_time_fails_the_lambda(dev, capsys, reads):
     """`stlv dev` reads the links again for each call, before the handler runs."""
 
     class Vault:
-        online = True
+        reads_left = 100
 
         def link(self):
-            if not self.online:
+            if not self.reads_left:
                 raise ConnectionError("vault is offline")
+            self.reads_left -= 1
             return Link("vault", properties={"url": "https://vault"}, permissions=[])
 
     vault = Vault()
     dev.deploy("def main(event, context):\n    return None\n", links=[vault])
-    vault.online = False
+    vault.reads_left = reads
 
     with raises(Exception, match=r"^vault is offline$") as error:
         dev.call({"job": "nightly"})
@@ -619,14 +651,24 @@ def test_link_that_fails_at_call_time_fails_the_lambda(dev, capsys):
 
 
 @mark.parametrize("error", [SystemExit("no vault"), asyncio.CancelledError("no vault")], ids=repr)
-def test_link_that_exits_or_cancels_fails_the_lambda(dev, error):
+@mark.parametrize("raised_by", ["link", "output"])
+def test_link_that_exits_or_cancels_fails_the_lambda(dev, raised_by, error):
     class Vault:
         online = True
 
-        def link(self):
+        def read(self, url):
             if not self.online:
                 raise error
-            return Link("vault", properties={"url": "https://vault"}, permissions=[])
+            return url
+
+        def link(self):
+            url = "https://vault"
+            url = (
+                self.read(url)
+                if raised_by == "link"
+                else pulumi.Output.from_input(url).apply(self.read)
+            )
+            return Link("vault", properties={"url": url}, permissions=[])
 
     vault = Vault()
     dev.deploy("def main(event, context):\n    return event\n", links=[vault])
