@@ -286,6 +286,38 @@ def test_failed_handler_fails_the_lambda(invoke, capsys, body, error_type, messa
     assert message in " ".join(capsys.readouterr().out.split())
 
 
+@mark.parametrize(
+    "text",
+    [
+        # The terminal takes `:secret:` for an emoji
+        param(
+            "not authorized on arn:aws:secretsmanager:eu-west-1:123456789012:secret:my-db",
+            id="secret_arn",
+        ),
+        param(r"no match for \[(\d+)\]", id="regex"),
+        param("no folder C:\\\\", id="two_backslashes_at_the_end"),
+    ],
+)
+def test_terminal_shows_the_error_as_it_is(invoke, capsys, text):
+    with raises(Exception, match=re.escape(text)):
+        invoke(f"def main(event, context):\n    raise ValueError({text!r})\n", {"a": 1})
+
+    # The terminal wraps a long line, so without its spaces
+    shown = "".join(capsys.readouterr().out.split())
+    assert shown.endswith("ValueError:" + text.replace(" ", ""))
+
+
+def test_empty_status_code_is_logged(invoke, capsys):
+    source = "def main(event, context):\n    return {'statusCode': ''}\n"
+
+    assert invoke(source, {}) == {"statusCode": ""}
+
+    # "[<date> <time>: <loop time>] <method> <path> <handler> <ms>"
+    shown = capsys.readouterr().out.split()
+    assert shown[3:6] == ["N/A", "N/A", "functions/job.py:main"]
+    assert len(shown) == 7
+
+
 def test_request_whose_caller_gave_up_is_skipped(dev, project_cwd, capsys):
     """AWS sends a failed queue message again. Running the old copies too would keep the
     handler from ever catching up."""

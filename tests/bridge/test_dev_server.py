@@ -214,116 +214,41 @@ def test_publish_error(mock_format_exception, mock_json_loads, mock_publish_to_c
     )
 
 
-@patch("stelvio.bridge.local.listener.Console")
-@patch("stelvio.bridge.local.listener.datetime.datetime")
-@patch("stelvio.bridge.local.listener.asyncio.get_running_loop")
-@patch("stelvio.bridge.local.listener.NOT_A_TEAPOT", 418)
-def test_log_invocation_success(mock_get_running_loop, mock_datetime_class, mock_console_class):
-    mock_console = MagicMock()
-    mock_console_class.return_value = mock_console
-
-    mock_now = MagicMock()
-    mock_now.strftime.return_value = "12:00:00"
-    mock_now.time.return_value = 3600.0
-    mock_datetime_class.now.return_value = mock_now
-
-    mock_loop = MagicMock()
-    mock_loop.time.return_value = 3600.0
-    mock_get_running_loop.return_value = mock_loop
-
+@pytest.mark.parametrize(
+    ("status_code", "shown"),
+    [
+        (201, "\x1b[1;32m201\x1b[0m"),
+        ("404", "\x1b[1;33m404\x1b[0m"),
+        (503, "\x1b[1;31m503\x1b[0m"),
+        (302, "\x1b[1;37m302\x1b[0m"),
+        (-1, "\x1b[1;32mOK \x1b[0m"),
+        (418, "❌🫖"),
+    ],
+    ids=["success", "client_error", "server_error", "other", "no_status", "teapot"],
+)
+def test_terminal_colors_the_status_of_a_request(monkeypatch, capsys, status_code, shown):
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    monkeypatch.setenv("TERM", "xterm")
+    monkeypatch.setenv("COLUMNS", "200")
+    monkeypatch.delenv("NO_COLOR", raising=False)
     result = BridgeInvocationResult(
-        success_result={"statusCode": 200},
+        success_result=None,
         error_result=None,
-        request_path="/test",
+        request_path="/orders",
         request_method="GET",
         process_time_local=123.45,
-        status_code=200,
-        handler_name="test_handler",
+        status_code=status_code,
+        handler_name="functions/job.py:main",
     )
 
-    log_invocation(result)
+    async def log():
+        log_invocation(result)
 
-    # Check print calls
-    assert mock_console.print.call_count == 1
-    call_args = mock_console.print.call_args[0][0]
-    assert "[bold]GET    [/bold]" in call_args
-    assert "/test" in call_args
-    assert "[bold green]200[/bold green]" in call_args
-    assert "123.45ms" in call_args
+    _run(log())
 
-
-@patch("stelvio.bridge.local.listener.Console")
-@patch("stelvio.bridge.local.listener.datetime")
-@patch("stelvio.bridge.local.listener.asyncio.get_running_loop")
-@patch("stelvio.bridge.local.listener.traceback.format_exception")
-def test_log_invocation_error(
-    mock_format_exception, mock_get_running_loop, mock_datetime, mock_console_class
-):
-    mock_console = MagicMock()
-    mock_console_class.return_value = mock_console
-
-    mock_datetime.datetime.now.return_value.strftime.return_value = "12:00:00"
-    mock_datetime.datetime.now.return_value.time.return_value = 3600.0
-
-    mock_loop = MagicMock()
-    mock_loop.time.return_value = 3600.0
-    mock_get_running_loop.return_value = mock_loop
-
-    error = RuntimeError("test error")
-    result = BridgeInvocationResult(
-        success_result=None,
-        error_result=error,
-        request_path="/test",
-        request_method="POST",
-        process_time_local=67.89,
-        status_code=-1,
-    )
-
-    mock_format_exception.return_value = ["line1", "line2"]
-
-    log_invocation(result)
-
-    # Check that traceback and log are printed
-    calls = [call[0][0] for call in mock_console.print.call_args_list]
-    assert any("line1" in call for call in calls)
-    assert any("line2" in call for call in calls)
-    assert any(
-        "[bold]POST   [/bold]" in call and "[bold red]ERR[/bold red]" in call for call in calls
-    )
-
-
-@patch("stelvio.bridge.local.listener.Console")
-@patch("stelvio.bridge.local.listener.datetime")
-@patch("stelvio.bridge.local.listener.asyncio.get_running_loop")
-def test_log_invocation_teapot(mock_get_running_loop, mock_datetime, mock_console_class):
-    mock_console = MagicMock()
-    mock_console_class.return_value = mock_console
-
-    mock_datetime.datetime.now.return_value.strftime.return_value = "12:00:00"
-    mock_datetime.datetime.now.return_value.time.return_value = 3600.0
-
-    mock_loop = MagicMock()
-    mock_loop.time.return_value = 3600.0
-    mock_get_running_loop.return_value = mock_loop
-
-    result = BridgeInvocationResult(
-        success_result=None,
-        error_result=None,
-        request_path="/test",
-        request_method="GET",
-        process_time_local=100.0,
-        status_code=418,
-        handler_name="test_handler",
-    )
-
-    log_invocation(result)
-
-    # Check print calls
-    assert mock_console.print.call_count == 1
-    call_args = mock_console.print.call_args[0][0]
-    assert "[bold]GET    [/bold]" in call_args
-    assert "❌🫖" in call_args
-    assert "100.00ms" in call_args
+    line = capsys.readouterr().out
+    assert shown in line
+    assert line.endswith("  123.45ms\n")
 
 
 class ConcreteBridgeableComponent(BridgeableMixin):

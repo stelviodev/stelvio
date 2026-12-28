@@ -16,7 +16,7 @@ from dataclasses import asdict
 
 import websockets
 from rich.console import Console
-from rich.markup import escape
+from rich.text import Text
 
 from stelvio.bridge._chunking import (
     ChunkBuffer,
@@ -112,11 +112,12 @@ def _writable(text: str, encoding: str = "utf-8") -> str:
     return text.encode(encoding, "backslashreplace").decode(encoding)
 
 
-def _shown(text: str) -> str:
-    """Text from outside, for a Rich print: no markup, and nothing the terminal can't write. The
-    print would raise on that and hide the error it is part of."""
+def _shown(text: str, style: str = "") -> Text:
+    """Text from outside, for a Rich print. A `Text`, as Rich reads markup and emoji codes such as
+    `:secret:` in a `str`. Without what the terminal can't write: the print would raise on that and
+    hide the error it is part of."""
     # A handler may have replaced stdout with an object that has no encoding
-    return escape(_writable(text, getattr(sys.stdout, "encoding", None) or "utf-8"))
+    return Text(_writable(text, getattr(sys.stdout, "encoding", None) or "utf-8"), style)
 
 
 async def publish(  # noqa: PLR0913
@@ -167,54 +168,39 @@ def log_invocation(result: BridgeInvocationResult) -> None:
 
     console = Console()
 
-    # Escaped after the padding: the escape's own characters don't show
-    method = _shown(f"{result.request_method:7s}")
-    path = _shown(f"{result.request_path:48s}")
-    duration_ms = result.process_time_local
-    status_code = result.status_code
-
     loop_time = asyncio.get_running_loop().time()
     wall_clock = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    timestamp = f"[grey][{wall_clock}: {loop_time:06.0f}][/grey]"
+    request = Text.assemble(
+        (f"[{wall_clock}: {loop_time:06.0f}]", "grey"),
+        " ",
+        _shown(f"{result.request_method:7s}", "bold"),
+        " ",
+        _shown(f"{result.request_path:48s}", "bold blue"),
+        " ",
+    )
+    duration = f" {result.process_time_local:7.2f}ms"
 
     if result.error_result is not None:
-        console.print(
-            f"{timestamp} [bold]{method}[/bold] [bold blue]{path}[/bold blue] "
-            f"[bold red]ERR[/bold red] {duration_ms:7.2f}ms",
-            highlight=False,
-        )
-
-        console.print(f"[red]{_shown(_error_text(result.error_result))}[/red]")
+        console.print(Text.assemble(request, ("ERR", "bold red"), duration))
+        console.print(_shown(_error_text(result.error_result), "red"))
         tb_lines = traceback.format_exception(
             type(result.error_result), result.error_result, result.error_result.__traceback__
         )
         for line in tb_lines:
-            console.print(f"[red]{_shown(line.rstrip())}[/red]")
+            console.print(_shown(line.rstrip(), "red"))
+        return
 
-    if result.error_result is None:
-        if status_code == NOT_A_TEAPOT:
-            status_code = _shown("❌🫖")
-        elif status_code == -1:
-            status_code = "[bold green]OK[/bold green] "
-        else:
-            status_code = str(status_code)
-            match status_code[0]:
-                case "2":
-                    status_color = "green"
-                case "4":
-                    status_color = "yellow"
-                case "5":
-                    status_color = "red"
-                case _:
-                    status_color = "white"
-            status_code = f"[bold {status_color}]{_shown(status_code)}[/bold {status_color}]"
-        handler_name = _shown(f"{result.handler_name:48s}")
-        console.print(
-            f"{timestamp} [bold]{method}[/bold] [bold blue]{path}[/bold blue] "
-            f"[bold blue]{handler_name}[/bold blue]"
-            f"{status_code:3s} {duration_ms:7.2f}ms",
-            highlight=False,
-        )
+    if result.status_code == NOT_A_TEAPOT:
+        status = _shown("❌🫖")
+    elif result.status_code == -1:
+        status = Text("OK ", "bold green")
+    else:
+        # A handler may return any value as its status, an empty text too
+        status_code = str(result.status_code)
+        color = {"2": "green", "4": "yellow", "5": "red"}.get(status_code[:1], "white")
+        status = _shown(status_code, f"bold {color}")
+    handler_name = _shown(f"{result.handler_name:48s}", "bold blue")
+    console.print(Text.assemble(request, handler_name, status, duration))
 
 
 async def _handle_data_message(
@@ -236,10 +222,12 @@ async def _handle_data_message(
     late_by = time.time() - event_data.get("waitsUntil", math.inf)
     if late_by > 0:
         Console().print(
-            f"[yellow]Skipped a request for {_shown(str(event_data.get('functionName')))}: "
-            f"AWS stopped waiting for it {late_by:.1f} s ago. If this happens to every request, "
-            "check that this computer's clock is right.[/yellow]",
-            highlight=False,
+            _shown(
+                f"Skipped a request for {event_data.get('functionName')}: "
+                f"AWS stopped waiting for it {late_by:.1f} s ago. If this happens to every "
+                "request, check that this computer's clock is right.",
+                "yellow",
+            )
         )
         return
 
@@ -285,7 +273,7 @@ async def main(region: str, profile: str, app_name: str, env: str) -> None:
             # Publish error - surface so silent failures don't masquerade as timeouts
             case "publish_error":
                 errors = data.get("errors", [])
-                console.print(f"[bold red]AppSync publish_error:[/bold red] {_shown(str(errors))}")
+                console.print("[bold red]AppSync publish_error:[/bold red]", _shown(str(errors)))
                 continue
             # Data message (Lambda invocation)
             case "data":
@@ -295,8 +283,9 @@ async def main(region: str, profile: str, app_name: str, env: str) -> None:
                     await _handle_data_message(data, ws, config.api_key, app_name, env)
                 except Exception:
                     console.print(
-                        "[bold red]Error handling a request:[/bold red]\n"
-                        f"[red]{_shown(traceback.format_exc())}[/red]"
+                        "[bold red]Error handling a request:[/bold red]\n",
+                        _shown(traceback.format_exc(), "red"),
+                        sep="",
                     )
             case _:
                 pass
