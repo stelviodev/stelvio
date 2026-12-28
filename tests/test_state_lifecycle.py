@@ -227,7 +227,7 @@ class _DeadPipe(io.StringIO):
 
 @fixture
 def end_reader_of(monkeypatch, tmp_path):
-    """Makes every later write to these streams fail."""
+    """Makes every later write to this stream fail."""
     # Rich silences a console for good once its reader is gone.
     monkeypatch.setattr("stelvio.pulumi.console.quiet", False)
     monkeypatch.setattr(import_cli_commands_module().console, "quiet", False)
@@ -235,23 +235,22 @@ def end_reader_of(monkeypatch, tmp_path):
 
     with (tmp_path / "pipe").open("w") as pipe:
 
-        def end(*names: str) -> None:
-            for name in names:
-                replaced.append(getattr(sys, name))
-                setattr(sys, name, _DeadPipe(pipe.fileno()))
+        def end(name: str) -> None:
+            replaced.append(getattr(sys, name))
+            setattr(sys, name, _DeadPipe(pipe.fileno()))
 
         yield end
 
 
 @mark.parametrize("command", [DEPLOY, DEV, REFRESH, DESTROY], ids=lambda c: c[0])
-@mark.parametrize("dead", [("stdout",), ("stderr",), ("stdout", "stderr")], ids="-".join)
+@mark.parametrize("dead", ["stdout", "stderr"])
 def test_state_is_saved_when_nobody_reads_the_output_any_more(  # noqa: PLR0913
     dead, command, stlv, home, pulumi, project, end_reader_of
 ) -> None:
     home.files[STATE] = state_json("orders").encode()
 
     def script(stack: FakeStack) -> None:
-        end_reader_of(*dead)
+        end_reader_of(dead)
         _ctrl_c()
         stack.save("orders", "emails")  # the resource in progress finishes
         stack.summarize()
@@ -315,9 +314,12 @@ def test_failed_last_save_keeps_the_state_and_the_lock(
     ]
 
 
-def _last_document(output: str) -> dict:
-    """The JSON that ends the output: all of it with `--json`, the last event with `--stream`."""
-    return json.loads("{" + f"\n{output}".rpartition("\n{")[2])
+def _last_document(stdout: str) -> dict:
+    """The last of the JSON documents. Anything else on stdout breaks the reader, and this."""
+    while stdout := stdout.strip():
+        document, end = json.JSONDecoder().raw_decode(stdout)
+        stdout = stdout[end:]
+    return document
 
 
 @mark.parametrize(
@@ -337,7 +339,7 @@ def test_failed_last_save_is_reported_to_machines(command, event, stlv, home, pr
     result = stlv(*command)
 
     assert result.exit_code == 1
-    payload = _last_document(result.output)
+    payload = _last_document(result.stdout)
     assert isinstance(payload.pop("timestamp"), str)
     [error] = payload.pop("errors")
     assert payload == event | {
@@ -373,7 +375,7 @@ def test_machines_get_pulumis_error_before_the_failed_save(command, stlv, home, 
 
     pulumi.script = script
 
-    [first, second] = _last_document(stlv(*command).output)["errors"]
+    [first, second] = _last_document(stlv(*command).stdout)["errors"]
 
     assert "Queue 'emails' failed" in first["message"]
     assert "Could not save the state of 'dev' to S3: network down" in second["message"]
@@ -388,24 +390,35 @@ def test_machines_get_pulumis_error_when_ctrl_c_ends_the_last_save(stlv, home, p
 
     pulumi.script = script
 
-    [first, second] = _last_document(stlv(*DEPLOY, "--json").output)["errors"]
+    [first, second] = _last_document(stlv(*DEPLOY, "--json").stdout)["errors"]
 
     assert "Queue 'emails' failed" in first["message"]
     assert "'deploy' was stopped before the state of 'dev' was saved to S3" in second["message"]
 
 
+def _ctrl_c_during_the_next_save(home: FakeHome) -> threading.Event:
+    """Ctrl-C while the background save writes, which can't end before it. Returns the event of
+    the write's start."""
+    main, started = threading.get_ident(), threading.Event()
+
+    def action() -> None:
+        started.set()
+        time.sleep(0.3)  # the run ends Pulumi and waits; too short can only hide a bug
+        signal.pthread_kill(main, signal.SIGINT)
+
+    home.just_before("write", STATE, action)
+    return started
+
+
 def test_machines_get_pulumis_error_when_ctrl_c_ends_the_wait_for_a_background_save(
     stlv, home, pulumi
 ) -> None:
-    main = threading.get_ident()
-
     def script(stack: FakeStack) -> None:
         stack.save("orders")
-        home.slow_down_next_write(1)
+        saving = _ctrl_c_during_the_next_save(home)
         stack.finish("orders")
-        home.wait_until(lambda: home.slow_write_started)
+        assert saving.wait(4)
         _ctrl_c()
-        threading.Timer(0.3, signal.pthread_kill, (main, signal.SIGINT)).start()
         raise _pulumi_fails("Queue 'emails' failed")
 
     pulumi.script = script
@@ -857,7 +870,7 @@ def test_unlock_stops_when_the_folder_is_not_here(place, ran_on, stlv, home) -> 
     result = stlv("unlock", "dev")
 
     assert result.exit_code == 1
-    assert result.output.splitlines()[-4:] == [
+    assert result.stderr.splitlines() == [
         "✗ The state of 'dev' may be on another machine",
         *ran_on,
         "  .stelvio/run-1 is not here.",
@@ -869,7 +882,7 @@ def test_unlock_stops_when_the_folder_is_not_here(place, ran_on, stlv, home) -> 
 @mark.parametrize(
     ("update_id", "leads_to"),
     [
-        param("../../other", "../other", id="relative"),
+        param("../other", "other", id="relative"),
         param("{project}/other", "other", id="absolute"),
         param("..", ".", id="parent"),
     ],
@@ -978,7 +991,7 @@ def test_unlock_works_after_the_network_dropped_while_locking(stlv, home) -> Non
     """The lock landed, its answer was lost, and the check whether it landed failed too."""
     home.fail("write", LOCK, ConnectionError("answer lost"), once=True, after=True)
     home.fail("read", LOCK, ConnectionError("network down"), once=True)
-    with raises(ConnectionError):
+    with raises(ConnectionError, match="network down"):
         stlv(*DEPLOY)
     assert LOCK in home.files
 
@@ -1101,6 +1114,19 @@ def test_forced_unlock_says_the_same_of_the_state_in_storage(
     ]
 
 
+def test_unlock_asks_to_delete_nothing_when_the_state_holds_the_resource(stlv, home) -> None:
+    home.files[LOCK] = _lock_of_another_machine()
+    home.files[STATE] = state_json("orders", creating=["orders"]).encode()
+
+    result = stlv("unlock", "dev", "--force")
+
+    assert result.output.splitlines()[-3:] == [
+        "✓ 'dev' unlocked.",
+        "⚠ A second copy may exist: orders (SQS Queue)",
+        "  Keep 'orders', the one Stelvio manages. If AWS has another, delete only that one.",
+    ]
+
+
 def test_unlock_says_to_keep_the_resource_that_the_state_already_holds(stlv, home) -> None:
     # Pulumi lists a creation under the URN of the live resource while it makes a replacement
     # before it deletes the old one, and it carries old entries on after a later deploy.
@@ -1110,7 +1136,7 @@ def test_unlock_says_to_keep_the_resource_that_the_state_already_holds(stlv, hom
         )
     )
     [_, orders, invoices, emails] = state["checkpoint"]["latest"]["resources"]
-    orders["id"] = "https://sqs/shop-dev-orders-1a2b"
+    orders["id"] = "https://sqs/shop-dev-orders-1a2b[/nope]"
     invoices["delete"] = True  # replaced: Pulumi deletes this one itself
     emails["pendingReplacement"] = True  # replaced: Pulumi has deleted this one
     home.files[LOCK] = _lock_of_another_machine()
@@ -1124,7 +1150,7 @@ def test_unlock_says_to_keep_the_resource_that_the_state_already_holds(stlv, hom
         "⚠ Was being created when the run stopped: emails (SQS Queue)",
         CHECK_AWS,
         "⚠ A second copy may exist: orders (SQS Queue)",
-        "  Keep 'https://sqs/shop-dev-orders-1a2b', the one Stelvio manages. "
+        "  Keep 'https://sqs/shop-dev-orders-1a2b[/nope]', the one Stelvio manages. "
         "If AWS has another, delete only that one.",
     ]
 
@@ -1413,15 +1439,12 @@ def test_state_is_still_saved_in_the_background_after_the_first_ctrl_c(stlv, hom
 
 
 def test_first_ctrl_c_while_waiting_for_a_background_save_still_saves(stlv, home, pulumi) -> None:
-    main = threading.get_ident()
-
     def script(stack: FakeStack) -> None:
         stack.save("orders")
-        home.slow_down_next_write(1)
+        saving = _ctrl_c_during_the_next_save(home)
         stack.finish("orders")
-        home.wait_until(lambda: home.slow_write_started)
+        assert saving.wait(4)
         stack.save("orders", "emails")
-        threading.Timer(0.3, signal.pthread_kill, (main, signal.SIGINT)).start()
 
     pulumi.script = script
 

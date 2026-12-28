@@ -1,9 +1,11 @@
 """AwsHome through its public surface: a wrong or missing AWS setup gives one short
 message with the profile and a fix; anything else keeps its original exception."""
 
+import io
 from pathlib import Path
 
 from botocore.exceptions import ClientError, NoCredentialsError
+from botocore.response import StreamingBody
 from botocore.stub import Stubber
 from pytest import fixture, mark, param, raises
 
@@ -191,9 +193,6 @@ def test_read_param_missing_parameter_returns_none(home):
         assert home.read_param("/stlv/bootstrap") is None
 
 
-# --- create_file: the lock, written only if none exists ---
-
-
 def test_write_param_replaces_the_old_value(home):
     stub = Stubber(home._ssm)
     request = {"Name": "/stlv/bootstrap", "Value": "new", "Type": "String", "Overwrite": True}
@@ -205,22 +204,42 @@ def test_write_param_replaces_the_old_value(home):
     stub.assert_no_pending_responses()
 
 
-@mark.parametrize(
-    "answers",
-    [
-        param([("head_object", "404")], id="missing"),
-        param([("head_object", None), ("get_object", "NoSuchKey")], id="deleted-meanwhile"),
-    ],
-)
-def test_read_file_says_when_there_is_no_file(home, tmp_path, answers):
+# --- read_file: False only when there is no file ---
+
+
+def test_read_file_downloads_the_file(home, tmp_path):
+    home.init_storage("my-bucket")
+    request = {"Bucket": "my-bucket", "Key": "lock/shop/dev.json"}
+    size = {"ContentLength": 2, "ETag": '"a"'}
+    stub = Stubber(home._s3)
+    stub.add_response("head_object", size, request)
+    stub.add_response(
+        "get_object",
+        size | {"Body": StreamingBody(io.BytesIO(b"{}"), 2)},
+        request,
+    )
+
+    with stub:
+        assert home.read_file("lock/shop/dev.json", tmp_path / "lock.json") is True
+
+    assert (tmp_path / "lock.json").read_text() == "{}"
+
+
+def test_read_file_says_when_there_is_no_file(home, tmp_path):
+    home.init_storage("my-bucket")
+    stub = Stubber(home._s3)
+    stub.add_client_error("head_object", "404", http_status_code=404)
+
+    with stub:
+        assert home.read_file("lock/shop/dev.json", tmp_path / "lock.json") is False
+
+
+def test_read_file_says_when_the_file_is_deleted_during_the_download(home, tmp_path):
     """The download asks for the size first, then for the content."""
     home.init_storage("my-bucket")
     stub = Stubber(home._s3)
-    for operation, code in answers:
-        if code:
-            stub.add_client_error(operation, code, http_status_code=404)
-        else:
-            stub.add_response(operation, {"ContentLength": 2, "ETag": '"a"'})
+    stub.add_response("head_object", {"ContentLength": 2, "ETag": '"a"'})
+    stub.add_client_error("get_object", "NoSuchKey", http_status_code=404)
 
     with stub:
         assert home.read_file("lock/shop/dev.json", tmp_path / "lock.json") is False
@@ -233,6 +252,9 @@ def test_read_file_raises_on_any_other_error(home, tmp_path):
 
     with stub, raises(ClientError, match="403"):
         home.read_file("lock/shop/dev.json", tmp_path / "lock.json")
+
+
+# --- create_file: the lock, written only if none exists ---
 
 
 def _s3_answers(home: AwsHome, tmp_path: Path, *codes: str | None) -> tuple[Stubber, Path]:
