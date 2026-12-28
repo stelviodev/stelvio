@@ -65,11 +65,10 @@ def mock_dns():
 
 
 @pytest.fixture
-def example_com_zone(pulumi_mocks) -> str:
-    """The app's DNS is the Route 53 zone `example.com`; the value is the zone's ID."""
+def example_com_zone(pulumi_mocks) -> None:
+    """The app's DNS is the Route 53 zone `example.com`, with the ID `Z-EXAMPLE`."""
     pulumi_mocks.hosted_zones["Z-EXAMPLE"] = "example.com"
     set_dns(Route53Dns(zone_id="Z-EXAMPLE"))
-    return "Z-EXAMPLE"
 
 
 @pytest.fixture

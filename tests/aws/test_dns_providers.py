@@ -16,7 +16,7 @@ from stelvio.component import Component
 from stelvio.provider import ProviderStore
 
 from .conftest import assert_urn, set_dns
-from .pulumi_mocks import TP, R, tid
+from .pulumi_mocks import TP, R, provider_urn, tid
 
 
 @dataclass(frozen=True)
@@ -165,10 +165,16 @@ def test_root_domain_gets_an_alias_record(pulumi_mocks, example_com_zone, zone_i
     )
 
 
-def test_subdomain_keeps_its_cname(pulumi_mocks, example_com_zone):
-    _deploy_router("www.example.com")
+@mark.parametrize(
+    "existing",
+    [param([], id="first-deploy"), param([("www.example.com", "CNAME")], id="redeploy")],
+)
+def test_subdomain_keeps_its_cname(pulumi_mocks, example_com_zone, existing):
+    pulumi_mocks.zone_records = existing
 
-    pulumi_mocks.assert_res(
+    _deploy_router("www.example.com", customize={"record": {"ttl": 300}})
+
+    record = pulumi_mocks.assert_res(
         "site-cloudfront-record",
         R.ROUTE53_RECORD,
         {
@@ -176,9 +182,21 @@ def test_subdomain_keeps_its_cname(pulumi_mocks, example_com_zone):
             "name": "www.example.com",
             "type": "CNAME",
             "records": [f"{tid(TP + 'site')}.cloudfront.net"],
-            "ttl": 1,
+            "ttl": 300,
         },
     )
+    assert record.provider == provider_urn("stelvio-aws")
+
+
+@pulumi.runtime.test
+def test_route53_endpoint_record_is_parented_to_its_component(pulumi_mocks, example_com_zone):
+    router = Router("site", custom_domain="www.example.com")
+    router.route("/", Bucket("files"))
+
+    def check(urn: str):
+        assert_urn(urn, "stelvio:aws:Router", R.ROUTE53_RECORD, TP + "site-cloudfront-record")
+
+    return router.resources.record.pulumi_resource.urn.apply(check)
 
 
 def test_customized_plain_a_record_needs_no_zone_lookup(

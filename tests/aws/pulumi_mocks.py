@@ -378,8 +378,10 @@ class PulumiTestMocks(Mocks):
         super().__init__()
         self.created_resources: list[MockResourceArgs] = []
         self.api_protocols: dict[str, str] = {}
-        # Hosted zone ID -> its name, for zones that hold only what AWS puts in a new one
+        # Hosted zone ID -> its name; each holds the NS and SOA that AWS puts in a new one
         self.hosted_zones: dict[str, str] = {}
+        # (name, type) of the records an earlier deploy left in the zones
+        self.zone_records: list[tuple[str, str]] = []
 
     def new_resource(self, args: MockResourceArgs) -> tuple[str, dict[str, Any]]:
         # Unlabelled types print as their raw token in `stlv diff`; this catches new ones.
@@ -497,10 +499,14 @@ class PulumiTestMocks(Mocks):
         # The default provider has other credentials, so it can't see the app's zone.
         if args.provider != provider_urn("stelvio-aws"):
             raise AssertionError(f"Zone read through {args.provider or 'the default provider'}")
-        root = f"{self.hosted_zones.get(args.args['zoneId'])}."
-        if not re.search(args.args["nameRegex"], root):
-            return None  # the real answer for no match, not []
-        return [{"name": root, "type": "NS"}, {"name": root, "type": "SOA"}]
+        root = self.hosted_zones.get(args.args["zoneId"])
+        records = [(root, "NS"), (root, "SOA"), *self.zone_records]
+        found = [
+            {"name": f"{name}.", "type": record_type}
+            for name, record_type in records
+            if re.search(args.args["nameRegex"], f"{name}.")
+        ]
+        return found or None  # the real answer for no match, not []
 
     def created(self, typ: R, name: str | None = None) -> list[MockResourceArgs]:
         """All created resources of type `typ`, optionally narrowed to one exact name.
