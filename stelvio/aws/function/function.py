@@ -738,13 +738,19 @@ def _signal_handlers_ignored() -> Generator[None, None, None]:
         signal.signal = set_handler
 
 
+# Held for good: a collected `TextIOWrapper(sys.stdout.buffer)` closes the terminal under it
+_replaced_streams = []
+
+
 @contextmanager
 def temporary_environment(
     new_environ: dict[str, str], add_paths: list[str]
 ) -> Generator[None, None, None]:
-    """Context manager to temporarily set environment variables and sys.path."""
+    """Set environment variables and sys.path for one call. What its handler file replaced of
+    sys.stdout and sys.stderr is undone too."""
     original_environ = os.environ.copy()
     original_path = sys.path.copy()
+    original_streams = {name: getattr(sys, name) for name in ("stdout", "stderr")}
     try:
         os.environ.update(new_environ)
         for path in add_paths:
@@ -755,6 +761,14 @@ def temporary_environment(
         os.environ.clear()
         os.environ.update(original_environ)
         sys.path[:] = original_path
+        for name, original in original_streams.items():
+            replaced = getattr(sys, name)
+            if replaced is original:
+                continue
+            setattr(sys, name, original)
+            _replaced_streams.append(replaced)
+            with suppress(Exception):  # None, or an object with only a `write`
+                replaced.flush()
 
 
 def _evict_project_modules(project_root: Path) -> None:

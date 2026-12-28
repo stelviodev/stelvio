@@ -396,10 +396,34 @@ def test_error_with_half_an_emoji_reaches_the_caller_and_the_terminal(
     assert shown.endswith(f" ValueError: bad name {shown_name}")
 
 
+@mark.parametrize("stream", ["stdout", "stderr"])
+def test_handler_file_that_wraps_a_stream_keeps_the_terminal_open(dev, monkeypatch, stream):
+    """The usual way to print UTF-8. Lambda imports the file once, `stlv dev` for each call, and a
+    wrapper nobody holds any more closes what it wraps."""
+    terminal = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+    monkeypatch.setattr(sys, stream, terminal)
+    dev.deploy(
+        "import io, sys\n"
+        f"sys.{stream} = io.TextIOWrapper(sys.{stream}.buffer, encoding='utf-8')\n"
+        "def main(event, context):\n"
+        f"    print('order', event['order'], file=sys.{stream})\n"
+        "    return event['order']\n"
+    )
+
+    assert [dev.call({"order": n}) for n in (1, 2, 3)] == [1, 2, 3]
+
+    terminal.seek(0)
+    shown = terminal.read()
+    assert [line for line in shown.splitlines() if line.startswith("order")] == [
+        "order 1",
+        "order 2",
+        "order 3",
+    ]
+
+
 @mark.parametrize("replacement", ["ToLog()", "None"])
-def test_handler_file_that_replaces_stdout_does_not_end_stlv_dev(dev, monkeypatch, replacement):
+def test_handler_file_that_replaces_stdout_does_not_hide_its_requests(dev, capsys, replacement):
     """The usual class that sends prints to a logger has only what `print` needs."""
-    monkeypatch.setattr(sys, "stdout", sys.stdout)  # put back after the test
     dev.deploy(
         "import sys\n"
         "class ToLog:\n"
@@ -410,6 +434,7 @@ def test_handler_file_that_replaces_stdout_does_not_end_stlv_dev(dev, monkeypatc
     )
 
     assert [dev.call({"order": n}) for n in (1, 2)] == [{"order": 1}, {"order": 2}]
+    assert capsys.readouterr().out.count("functions/job.py:main") == 2
 
 
 @mark.parametrize(("status", "shown_status"), [(418, "\\u274c\\U0001fad6"), ("2é", "2\\xe9")])
