@@ -223,6 +223,8 @@ def unlock(env: str, *, force: bool = False) -> Unlocked | None:
 
     workdir = get_dot_stelvio_dir() / lock["update_id"]
     saved = _save_kept_state(home, ctx.name, env, workdir, lock, force=force)
+    # Before the lock goes: if this read fails, the next `unlock` still names what to check.
+    state = _read_json(home, STATE_KEY.format(app=ctx.name, env=env)) or {}
 
     update_key = UPDATE_KEY.format(app=ctx.name, env=env, update_id=lock["update_id"])
     if update := _read_json(home, update_key):
@@ -234,7 +236,6 @@ def unlock(env: str, *, force: bool = False) -> Unlocked | None:
             home.write_file(update_key, update_path)
 
     home.delete_file(LOCK_KEY.format(app=ctx.name, env=env))
-    state = _read_json(home, STATE_KEY.format(app=ctx.name, env=env)) or {}
     return Unlocked(
         app_name=ctx.name,
         saved_from=_relative(workdir) if saved else None,

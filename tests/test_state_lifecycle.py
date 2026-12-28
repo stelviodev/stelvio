@@ -801,6 +801,20 @@ def test_unlock_says_when_the_kept_state_was_saved_and_what_was_being_created(
     ]
 
 
+def test_unlock_that_cannot_read_the_state_keeps_the_lock_and_names_it_the_next_time(
+    stlv, home
+) -> None:
+    home.files[LOCK] = _lock_of_another_machine()
+    home.files[STATE] = state_json("orders", creating=["emails"]).encode()
+    home.fail("read", STATE, ConnectionError("network down"), once=True)
+    with raises(ConnectionError, match="network down"):
+        stlv("unlock", "dev", "--force")
+
+    result = stlv("unlock", "dev", "--force")
+
+    assert "⚠ Was being created when the run stopped: emails (SQS Queue)" in result.output
+
+
 def test_forced_unlock_says_the_same_of_the_state_in_storage(
     stlv, home, two_hours_ahead_of_utc
 ) -> None:
