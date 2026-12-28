@@ -214,17 +214,6 @@ class AwsHome:
         """Delete file from S3."""
         self._s3.delete_object(Bucket=self._bucket, Key=key)
 
-    def file_exists(self, key: str) -> bool:
-        """Check if file exists in S3."""
-        try:
-            self._s3.head_object(Bucket=self._bucket, Key=key)
-        except ClientError as e:
-            if e.response["Error"]["Code"] == "404":
-                return False
-            raise
-        else:
-            return True
-
     def delete_prefix(self, prefix: str) -> None:
         """Delete all files with given prefix."""
         paginator = self._s3.get_paginator("list_objects_v2")

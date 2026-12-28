@@ -13,7 +13,7 @@ Command Behavior Summary:
     | refresh      | YES  | YES        | NO                  |
     | destroy      | YES  | YES        | DELETE (if empty)   |
     | outputs      | NO   | NO         | NO                  |
-    | unlock       | N/A  | NO         | NO                  |
+    | unlock       | N/A  | KEPT STATE | NO                  |
     | state list   | NO   | NO         | NO                  |
     | state rm     | YES  | YES        | NO                  |
     | state repair | YES  | YES        | NO                  |
@@ -45,9 +45,11 @@ import os
 import re
 import secrets
 import shutil
+import socket
 import sys
 import tempfile
 import threading
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from importlib import import_module
 from pathlib import Path
@@ -75,7 +77,12 @@ from stelvio.app import StelvioApp
 from stelvio.aws.home import AwsHome
 from stelvio.config import StelvioAppConfig
 from stelvio.context import AppContext, _ContextStore, context
-from stelvio.exceptions import StateLockedError, StateNotSavedError, StelvioValidationError
+from stelvio.exceptions import (
+    StateLockedError,
+    StateNotSavedError,
+    StelvioValidationError,
+    UnlockStoppedError,
+)
 from stelvio.home import Home
 from stelvio.project import get_dot_stelvio_dir, get_project_root, get_user_env
 from stelvio.provider import ProviderStore, aws_default_tags
@@ -182,34 +189,100 @@ def _invalid_environment_message(env: str, username: str | None, environments: l
     return f"Invalid environment '{env}'. {personal_env_message} {shared_env_message}"
 
 
-def force_unlock(env: str) -> dict | None:
-    """Force unlock state. Returns lock info if lock existed, None otherwise."""
+@dataclass(frozen=True)
+class Unlocked:
+    """What an unlock found."""
+
+    saved_from: str | None  # the folder whose kept state it saved to storage
+
+
+def unlock(env: str, *, force: bool = False) -> Unlocked | None:
+    """Save the state an interrupted run kept in its work folder, then release its lock.
+    Returns None if there is no lock.
+
+    Without the folder, or when its state can't be read, it stops: storage may lack resources
+    that the kept state knows. `force` goes on from the state in storage."""
     home, ctx = _setup_app_home_storage(env)
-    app_name = ctx.name
-    lock_key = LOCK_KEY.format(app=app_name, env=env)
-    if not home.file_exists(lock_key):
+    lock = _read_json(home, LOCK_KEY.format(app=ctx.name, env=env))
+    if lock is None:
+        # A folder may still be here, but newer runs may have changed the state since.
         return None
 
-    with tempfile.TemporaryDirectory() as tmpdir:
-        tmpdir_path = Path(tmpdir)
-        lock_path = tmpdir_path / "lock.json"
-        home.read_file(lock_key, lock_path)
-        lock_info = json.loads(lock_path.read_text())
+    workdir = get_dot_stelvio_dir() / lock["update_id"]
+    saved = _save_kept_state(home, ctx.name, env, workdir, lock, force=force)
 
-        # Mark update as failed
-        update_key = UPDATE_KEY.format(app=app_name, env=env, update_id=lock_info["update_id"])
-        update_path = tmpdir_path / "update.json"
-        if home.read_file(update_key, update_path):
-            update_info = json.loads(update_path.read_text())
-            update_info["time_completed"] = datetime.now(UTC).isoformat()
-            update_info["errors"] = ["Force unlocked - operation did not complete"]
-            update_path.write_text(json.dumps(update_info))
+    update_key = UPDATE_KEY.format(app=ctx.name, env=env, update_id=lock["update_id"])
+    if update := _read_json(home, update_key):
+        update["time_completed"] = datetime.now(UTC).isoformat()
+        update["errors"] = ["Force unlocked - operation did not complete"]
+        with tempfile.TemporaryDirectory() as tmpdir:
+            update_path = Path(tmpdir) / "update.json"
+            update_path.write_text(json.dumps(update))
             home.write_file(update_key, update_path)
 
-        # Delete lock
-        home.delete_file(lock_key)
+    home.delete_file(LOCK_KEY.format(app=ctx.name, env=env))
+    return Unlocked(saved_from=_relative(workdir) if saved else None)
 
-    return lock_info
+
+def _save_kept_state(  # noqa: PLR0913
+    home: Home, app: str, env: str, workdir: Path, lock: dict, *, force: bool
+) -> bool:
+    """Returns False when there is nothing to save, or nothing to read and `force` is set."""
+    if not workdir.exists():
+        if force:
+            return False
+        where = _where(lock) or " somewhere else"
+        raise UnlockStoppedError(
+            f"The state of '{env}' may be on another machine\n"
+            f"  '{_typed_command(lock['command'])}' ran{where}, and its folder\n"
+            f"  {_relative(workdir)} is not here.\n"
+            f"  Run 'stlv unlock {env}' there. If that machine is gone: "
+            f"stlv unlock {env} --force"
+        )
+    state_path = _state_path(workdir, app, env)
+    if not state_path.exists():
+        return False  # the run stopped before it read the state
+    try:
+        json.loads(state_path.read_bytes())
+    except ValueError as e:
+        if force:
+            return False
+        raise UnlockStoppedError(
+            f"The state kept in {_relative(workdir)} is not valid JSON: {e}\n"
+            f"  To go on from the last state saved to S3 instead: stlv unlock {env} --force"
+        ) from e
+    try:
+        home.write_file(STATE_KEY.format(app=app, env=env), state_path)
+    except Exception as e:
+        raise StateNotSavedError(
+            f"Could not save the state of '{env}' to S3: {e}", env=env, folder=_relative(workdir)
+        ) from e
+    return True
+
+
+def _read_json(home: Home, key: str) -> dict | None:
+    with tempfile.TemporaryDirectory() as tmpdir:
+        path = Path(tmpdir) / "file.json"
+        return json.loads(path.read_bytes()) if home.read_file(key, path) else None
+
+
+def _state_path(workdir: Path, app: str, env: str) -> Path:
+    """Where Pulumi keeps the state in a work folder."""
+    return workdir / ".pulumi" / "stacks" / app / f"{env}.json"
+
+
+def _relative(workdir: Path) -> str:
+    return str(workdir.relative_to(get_project_root()))
+
+
+def _where(lock: dict) -> str:
+    """Where the run that holds the lock works; a lock of an older CLI doesn't say."""
+    return f" on {lock['machine']} in {lock['project_path']}" if "machine" in lock else ""
+
+
+def _typed_command(lock_as: str) -> str:
+    """The command as the user types it; `stlv dev` locks as 'dev-mode'."""
+    return lock_as.removesuffix("-mode")
 
 
 def _load_stlv_app(env: str, dev_mode: bool, *, check_names: bool = False) -> None:
@@ -396,8 +469,8 @@ class CommandRun:
             if isinstance(exc_val, StateNotSavedError):
                 return False
             raise self._not_saved(
-                f"'{self._command}' stopped before the state of '{self.env}' was saved to S3: "
-                f"{type(exc_val).__name__}: {exc_val}"
+                f"'{_typed_command(self._lock_as)}' stopped before the state of '{self.env}' "
+                f"was saved to S3: {type(exc_val).__name__}: {exc_val}"
             ) from exc_val
         self._clean_up()
         return False
@@ -451,19 +524,14 @@ class CommandRun:
             ) from e
         self._unsaved = False
 
-    @property
-    def _command(self) -> str:
-        """The command as the user types it; `stlv dev` locks as 'dev-mode'."""
-        return self._lock_as.removesuffix("-mode")
-
     def _not_saved(
         self, reason: str, operation_error: Exception | None = None
     ) -> StateNotSavedError:
         return StateNotSavedError(
             reason,
-            command=self._command,
+            command=_typed_command(self._lock_as),
             env=self.env,
-            folder=str(self._workdir.relative_to(get_project_root())),
+            folder=_relative(self._workdir),
             operation_error=str(operation_error) if operation_error else None,
         )
 
@@ -597,6 +665,8 @@ class CommandRun:
             "update_id": self._update_id,
             "command": self._lock_as,
             "run_id": os.environ.get("STLV_RUN_ID"),  # CI integration
+            "machine": socket.gethostname(),
+            "project_path": str(get_project_root()),
         }
         lock_path = self._workdir / "lock.json"
         lock_path.write_text(json.dumps(lock_info))
@@ -613,6 +683,7 @@ class CommandRun:
                 created=holder["created"],
                 update_id=holder["update_id"],
                 env=self.env,
+                where=_where(holder),
             )
         self._locked = True
 
@@ -629,11 +700,7 @@ class CommandRun:
         return None
 
     def _read_lock(self) -> dict | None:
-        key = LOCK_KEY.format(app=self._app_name, env=self.env)
-        lock_path = self._workdir / "existing_lock.json"
-        if not self._home.read_file(key, lock_path):
-            return None
-        return json.loads(lock_path.read_text())
+        return _read_json(self._home, LOCK_KEY.format(app=self._app_name, env=self.env))
 
     def _create_update(self) -> None:
         """Create update record when operation starts."""
@@ -677,5 +744,4 @@ class CommandRun:
 
     @property
     def _state_path(self) -> Path:
-        """Path to state file in workdir."""
-        return self._workdir / ".pulumi" / "stacks" / self._app_name / f"{self.env}.json"
+        return _state_path(self._workdir, self._app_name, self.env)

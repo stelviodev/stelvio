@@ -46,10 +46,6 @@ class Home(Protocol):
         """Delete file."""
         ...
 
-    def file_exists(self, key: str) -> bool:
-        """Check if file exists."""
-        ...
-
     def delete_prefix(self, prefix: str) -> None:
         """Delete all files with given prefix."""
         ...

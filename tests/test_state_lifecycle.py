@@ -336,7 +336,10 @@ def test_state_rm_that_cannot_save_unlocks_since_aws_is_unchanged(stlv, home, pr
         param(DESTROY, "destroy", id="destroy"),
     ],
 )
-def test_lock_is_held_while_pulumi_runs(command, locked_by, stlv, home, pulumi) -> None:
+def test_lock_is_held_while_pulumi_runs(  # noqa: PLR0913
+    command, locked_by, stlv, home, pulumi, project, monkeypatch
+) -> None:
+    monkeypatch.setattr("socket.gethostname", lambda: "annas-mbp")
     home.files[STATE] = state_json("orders").encode()
     during = []
 
@@ -349,7 +352,13 @@ def test_lock_is_held_while_pulumi_runs(command, locked_by, stlv, home, pulumi) 
 
     [(lock, folder)] = during
     assert isinstance(lock.pop("created"), str)
-    assert lock == {"command": locked_by, "update_id": folder, "run_id": None}
+    assert lock == {
+        "command": locked_by,
+        "update_id": folder,
+        "run_id": None,
+        "machine": "annas-mbp",
+        "project_path": str(project),
+    }
     assert LOCK not in home.files
 
 
@@ -366,10 +375,38 @@ def test_locked_environment_refuses_the_run(command, stlv, home, pulumi, project
     result = stlv(*command)
 
     assert result.exit_code == 4
-    assert "Environment 'dev' is locked by 'destroy'" in " ".join(result.output.split())
+    assert "Environment 'dev' is locked by 'destroy'" in result.output
     assert "stlv unlock dev" in result.output
     assert home.files == before
     assert _work_folders(project) == []
+
+
+@mark.parametrize(
+    ("place", "where"),
+    [
+        param(
+            {"machine": "annas-mbp", "project_path": "/Users/anna/shop"},
+            " on annas-mbp in /Users/anna/shop",
+            id="named",
+        ),
+        param({}, "", id="older-cli"),
+    ],
+)
+def test_refusal_says_where_the_other_run_is(place, where, stlv, home) -> None:
+    home.files[LOCK] = _lock_of_another_machine(**place)
+
+    output = stlv(*DEPLOY).output
+    [error] = json.loads(stlv(*DEPLOY, "--json").output)["errors"]
+
+    [_, line, _, advice, command] = output.strip().splitlines()[-5:]
+    assert line.startswith("  Environment 'dev' is locked by 'deploy' since 2026-03-17 ")
+    assert line.endswith(where)
+    assert advice == "  If it is no longer running, run this in the project folder it ran in:"
+    assert command == "  stlv unlock dev"
+    assert error["message"] == (
+        f"Environment 'dev' is locked by 'deploy' since 2026-03-17T12:00:00+00:00{where}. "
+        "If it is no longer running, run 'stlv unlock dev' in the project folder it ran in."
+    )
 
 
 def test_run_that_loses_the_race_for_the_lock_is_refused(stlv, home, pulumi, project) -> None:
@@ -519,32 +556,166 @@ def test_folder_with_the_saved_state_stays_when_only_the_unlock_fails(  # noqa: 
     assert _kept_state(folder) == saved
 
 
-def test_unlock_removes_the_lock_and_marks_its_run_as_failed(stlv, home) -> None:
+# --- Unlock: goes on from the state an interrupted run left ---
+
+
+def _leave_unsaved_state(stlv: Stlv, home: FakeHome, pulumi: FakePulumi, *names: str) -> None:
+    """A deploy whose last save fails. The next save works again."""
+    home.fail("write", "state/", ConnectionError("network down"), once=True)
+    pulumi.script = lambda stack: stack.save(*names)
+    assert stlv(*DEPLOY).exit_code == 1
+
+
+def _lock_of_another_machine(**fields: str) -> bytes:
     lock = {"command": "deploy", "created": "2026-03-17T12:00:00+00:00", "update_id": "run-1"}
-    record = {"id": "run-1", "command": "deploy", "time_completed": None, "errors": None}
-    home.files[LOCK] = json.dumps(lock).encode()
-    home.files["update/shop/dev/run-1.json"] = json.dumps(record).encode()
+    return json.dumps(lock | fields).encode()
+
+
+def test_unlock_saves_the_kept_state_and_the_next_deploy_starts_from_it(
+    stlv, home, pulumi, project
+) -> None:
+    home.files[STATE] = state_json("orders").encode()
+    _leave_unsaved_state(stlv, home, pulumi, "orders", "emails")
+    [folder] = _work_folders(project)
 
     result = stlv("unlock", "dev")
 
     assert result.exit_code == 0
-    assert "✓ Unlocked (was locked by 'deploy' since" in result.output
+    assert result.output.splitlines()[-2:] == [
+        "✓ 'dev' unlocked",
+        f"  Its state is saved from .stelvio/{folder.name}, which can be deleted now.",
+    ]
     assert LOCK not in home.files
-    record = json.loads(home.files["update/shop/dev/run-1.json"])
-    assert isinstance(record.pop("time_completed"), str)
-    assert record == {
-        "id": "run-1",
-        "command": "deploy",
-        "errors": ["Force unlocked - operation did not complete"],
-    }
+    assert resource_names(home.files[STATE]) == ["orders", "emails"]
+    assert _work_folders(project) == [folder]
+    started_from = []
+    pulumi.script = lambda stack: started_from.extend(stack.resources)
+    assert stlv(*DEPLOY).exit_code == 0
+    assert started_from == ["orders", "emails"]
 
 
-def test_unlock_without_a_lock_says_so(stlv, home) -> None:
+def test_unlock_marks_the_interrupted_run_as_failed(stlv, home, pulumi) -> None:
+    _leave_unsaved_state(stlv, home, pulumi, "orders")
+
+    stlv("unlock", "dev")
+
+    [key] = keys(home.files, "update/shop/dev/")
+    record = json.loads(home.files[key])
+    assert isinstance(record["time_completed"], str)
+    assert record["errors"] == ["Force unlocked - operation did not complete"]
+
+
+@mark.parametrize(
+    ("place", "ran_on"),
+    [
+        param(
+            {"machine": "annas-mbp", "project_path": "/Users/anna/shop"},
+            ["  'deploy' ran on annas-mbp in /Users/anna/shop, and its folder"],
+            id="named",
+        ),
+        param({}, ["  'deploy' ran somewhere else, and its folder"], id="older-cli"),
+    ],
+)
+def test_unlock_stops_when_the_folder_is_not_here(place, ran_on, stlv, home) -> None:
+    home.files[STATE] = state_json("orders").encode()
+    home.files[LOCK] = _lock_of_another_machine(**place)
+    before = dict(home.files)
+
+    result = stlv("unlock", "dev")
+
+    assert result.exit_code == 1
+    assert result.output.splitlines()[-4:] == [
+        "✗ The state of 'dev' may be on another machine",
+        *ran_on,
+        "  .stelvio/run-1 is not here.",
+        "  Run 'stlv unlock dev' there. If that machine is gone: stlv unlock dev --force",
+    ]
+    assert home.files == before
+
+
+def test_forced_unlock_without_the_folder_goes_on_from_the_saved_state(stlv, home) -> None:
+    home.files[STATE] = state_json("orders").encode()
+    home.files[LOCK] = _lock_of_another_machine()
+
+    result = stlv("unlock", "dev", "--force")
+
+    assert result.exit_code == 0
+    assert result.output.splitlines()[-1] == "✓ 'dev' unlocked"
+    assert home.files == {STATE: state_json("orders").encode()}
+
+
+def test_forced_unlock_still_saves_a_state_kept_here(stlv, home, pulumi) -> None:
+    _leave_unsaved_state(stlv, home, pulumi, "orders", "emails")
+
+    assert stlv("unlock", "dev", "--force").exit_code == 0
+
+    assert resource_names(home.files[STATE]) == ["orders", "emails"]
+    assert LOCK not in home.files
+
+
+def test_unlock_stops_at_a_kept_state_it_cannot_read_unless_forced(
+    stlv, home, pulumi, project
+) -> None:
+    home.files[STATE] = state_json("orders").encode()
+    _leave_unsaved_state(stlv, home, pulumi, "orders", "emails")
+    [folder] = _work_folders(project)
+    (folder / ".pulumi/stacks/shop/dev.json").write_text('{"version": 3, "check')
+    before = dict(home.files)
+
+    result = stlv("unlock", "dev")
+
+    assert result.exit_code == 1
+    [error, fix] = result.output.splitlines()[-2:]
+    assert error.startswith(f"✗ The state kept in .stelvio/{folder.name} is not valid JSON: ")
+    assert fix == ("  To go on from the last state saved to S3 instead: stlv unlock dev --force")
+    assert home.files == before
+
+    assert stlv("unlock", "dev", "--force").exit_code == 0
+    assert LOCK not in home.files
+    assert resource_names(home.files[STATE]) == ["orders"]
+
+
+def test_unlock_that_cannot_save_either_keeps_the_state_and_the_lock(
+    stlv, home, pulumi, project
+) -> None:
+    _leave_unsaved_state(stlv, home, pulumi, "orders")
+    home.fail("write", "state/", ConnectionError("still down"))
+
+    result = stlv("unlock", "dev")
+
+    assert result.exit_code == 1
+    [folder] = _work_folders(project)
+    assert result.output.splitlines()[-3:] == [
+        "✗ Could not save the state of 'dev' to S3: still down",
+        f"  It is kept in .stelvio/{folder.name}, and 'dev' stays locked.",
+        "  Fix the cause, then on this machine: stlv unlock dev",
+    ]
+    assert LOCK in home.files
+    assert _kept_state(folder) == ["orders"]
+
+
+def test_unlock_of_a_run_that_stopped_before_it_read_the_state(stlv, home, project) -> None:
+    home.files[STATE] = state_json("orders").encode()
+    home.files[LOCK] = _lock_of_another_machine()
+    (project / ".stelvio" / "run-1").mkdir()
+
+    result = stlv("unlock", "dev")
+
+    assert result.exit_code == 0
+    assert home.files == {STATE: state_json("orders").encode()}
+
+
+def test_unlock_without_a_lock_ignores_an_old_folder(stlv, home, pulumi) -> None:
+    _leave_unsaved_state(stlv, home, pulumi, "orders", "emails")
+    # Someone forced the unlock on another machine and deployed since.
+    del home.files[LOCK]
+    home.files[STATE] = state_json("invoices").encode()
+
     result = stlv("unlock", "dev")
 
     assert result.exit_code == 0
     assert result.output.splitlines()[-1] == "No lock found for environment 'dev'"
-    assert home.files == {}
+    assert resource_names(home.files[STATE]) == ["invoices"]
 
 
 # --- Update records ---

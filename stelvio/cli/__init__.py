@@ -45,6 +45,7 @@ from stelvio.exceptions import (
     StateNotSavedError,
     StelvioProjectError,
     StelvioValidationError,
+    UnlockStoppedError,
 )
 from stelvio.git import (
     copy_from_github,
@@ -176,12 +177,13 @@ def _handle_cli_error(
         console.print("\n[bold red]✗ State is locked[/bold red]")
         console.print(
             f"  Environment '{error.env}' is locked by '[cyan]{error.command}[/cyan]' "
-            f"since [cyan]{lock_time}[/cyan]",
+            f"since [cyan]{lock_time}[/cyan]{escape(error.where)}",
             highlight=False,
+            soft_wrap=True,
         )
-        console.print("\n  If you're sure no other operation is running, force unlock with:")
+        console.print("\n  If it is no longer running, run this in the project folder it ran in:")
         console.print(f"  [bold]stlv unlock {error.env}[/bold]\n")
-    elif isinstance(error, StateNotSavedError):
+    elif isinstance(error, (StateNotSavedError, UnlockStoppedError)):
         logger.error("State not saved", exc_info=error)
         # soft_wrap: a wrapped line breaks the command a user copies.
         console.print(
@@ -476,23 +478,30 @@ def destroy(env: str | None, yes: bool, json_output: bool, stream_output: bool) 
 
 @click.command()
 @click.argument("env", default=None, required=False)
-def unlock(env: str | None) -> None:
+@click.option(
+    "--force",
+    is_flag=True,
+    help="Unlock even if the command ran on another machine. The state it kept there is lost.",
+)
+def unlock(env: str | None, force: bool) -> None:
     """
-    Force unlock state. Use when a previous command was interrupted and left state locked.
+    Upload the state an interrupted command left on this machine, then release its lock.
     """
     ensure_pulumi()
     try:
         env = determine_env(env)
-        lock_info = run_unlock(env)
-        if lock_info:
-            lock_time = _format_lock_time(lock_info["created"])
-            console.print(
-                f"[bold green]✓ Unlocked[/bold green] "
-                f"(was locked by '{lock_info['command']}' since {lock_time})"
-            )
-        else:
+        unlocked = run_unlock(env, force=force)
+        if unlocked is None:
             console.print(f"[yellow]No lock found for environment '{env}'[/yellow]")
-    except (StelvioProjectError, StelvioValidationError) as e:
+            return
+        console.print(f"[bold green]✓[/bold green] '{env}' unlocked", highlight=False)
+        if unlocked.saved_from:
+            console.print(
+                f"  Its state is saved from {unlocked.saved_from}, which can be deleted now.",
+                highlight=False,
+                soft_wrap=True,
+            )
+    except (*_REPORTED_ERRORS, UnlockStoppedError) as e:
         _handle_cli_error(e)
 
 

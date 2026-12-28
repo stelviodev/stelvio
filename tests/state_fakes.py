@@ -162,9 +162,6 @@ class FakeHome:
         with self._operation("delete", key):
             self.files.pop(key, None)
 
-    def file_exists(self, key: str) -> bool:
-        return key in self.files
-
     def delete_prefix(self, prefix: str) -> None:
         for key in [key for key in self.files if key.startswith(prefix)]:
             del self.files[key]

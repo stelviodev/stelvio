@@ -21,7 +21,7 @@ from stelvio.cli.json_output import (
     stream_writer,
 )
 from stelvio.cli.state_rendering import format_state_tree_lines
-from stelvio.command_run import CommandRun, force_unlock
+from stelvio.command_run import CommandRun, Unlocked, unlock
 from stelvio.provider import ProviderStore
 from stelvio.pulumi import _show_simple_error, print_operation_header
 from stelvio.rich_deployment_handler import RichDeploymentHandler
@@ -441,10 +441,10 @@ def run_destroy(
         )
 
 
-def run_unlock(env: str) -> dict | None:
-    """Returns lock info if lock existed, None otherwise."""
+def run_unlock(env: str, *, force: bool = False) -> Unlocked | None:
+    """Returns None if there was no lock."""
     with _loading():
-        return force_unlock(env)
+        return unlock(env, force=force)
 
 
 def run_outputs(
