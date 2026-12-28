@@ -182,6 +182,147 @@ def test_state_rm_saves_the_state_without_the_resource(stlv, home, project) -> N
     assert _work_folders(project) == []
 
 
+# --- State that could not be saved ---
+
+
+def _kept_state(folder: Path) -> list[str]:
+    return resource_names((folder / ".pulumi/stacks/shop/dev.json").read_text())
+
+
+@mark.parametrize("command", [DEPLOY, DEV, REFRESH, DESTROY], ids=lambda c: c[0])
+def test_failed_last_save_keeps_the_state_and_the_lock(
+    command, stlv, home, pulumi, project
+) -> None:
+    home.files[STATE] = state_json("orders").encode()
+    home.fail_writes("state/", ConnectionError("network down"))
+    pulumi.script = lambda stack: stack.save("orders", "emails")
+
+    result = stlv(*command)
+
+    assert result.exit_code == 1
+    [folder] = _work_folders(project)
+    assert _kept_state(folder) == ["orders", "emails"]
+    assert json.loads(home.files[LOCK])["update_id"] == folder.name
+    assert result.output.splitlines()[-3:] == [
+        "✗ Could not save the state of 'dev' to S3: network down",
+        f"  It is kept in .stelvio/{folder.name}, and 'dev' stays locked.",
+        f"  Fix the cause, then on this machine: stlv unlock dev && stlv {command[0]} dev",
+    ]
+
+
+@mark.parametrize(
+    ("command", "event"),
+    [
+        param((*DEPLOY, "--json"), {}, id="deploy-json"),
+        param((*DEPLOY, "--stream"), {"event": "error"}, id="deploy-stream"),
+        param((*REFRESH, "--json"), {}, id="refresh-json"),
+        param((*DESTROY, "--json"), {}, id="destroy-json"),
+        param((*DESTROY, "--stream"), {"event": "error"}, id="destroy-stream"),
+    ],
+)
+@mark.parametrize("operation_fails", [False, True], ids=["pulumi-ok", "pulumi-failed"])
+def test_failed_last_save_is_reported_to_machines(  # noqa: PLR0913
+    operation_fails, command, event, stlv, home, pulumi, project
+) -> None:
+    home.files[STATE] = state_json("orders").encode()
+    home.fail_writes("state/", ConnectionError("network down"))
+
+    def script(_stack: FakeStack) -> None:
+        if operation_fails:
+            raise _pulumi_fails("deleting Queue 'emails' failed")
+
+    pulumi.script = script
+
+    result = stlv(*command)
+
+    assert result.exit_code == 1
+    [folder] = _work_folders(project)
+    output = result.output.splitlines()[-1] if "--stream" in command else result.output
+    payload = json.loads(output)
+    assert isinstance(payload.pop("timestamp"), str)
+    errors = [error["message"] for error in payload.pop("errors")]
+    assert payload == event | {
+        "operation": command[0],
+        "app": None,
+        "env": "dev",
+        "status": "failed",
+        "exit_code": 1,
+    }
+    assert errors[-1] == (
+        "Could not save the state of 'dev' to S3: network down\n"
+        f"  It is kept in .stelvio/{folder.name}, and 'dev' stays locked.\n"
+        "  Fix the cause, then on this machine: "
+        f"stlv unlock dev && stlv {command[0]} dev"
+    )
+    assert ["deleting Queue 'emails' failed" in error for error in errors[:-1]] == (
+        [True] if operation_fails else []
+    )
+
+
+def test_failed_deploy_that_cannot_save_shows_both_errors(stlv, home, pulumi, project) -> None:
+    home.fail_writes("state/", ConnectionError("network down"))
+
+    def script(stack: FakeStack) -> None:
+        stack.save("orders")
+        raise _pulumi_fails("creating Queue 'emails' failed")
+
+    pulumi.script = script
+
+    result = stlv(*DEPLOY)
+
+    assert result.exit_code == 1
+    assert "creating Queue 'emails' failed" in result.output
+    assert "✗ Could not save the state of 'dev' to S3: network down" in result.output
+    assert LOCK in home.files
+    [folder] = _work_folders(project)
+    assert _kept_state(folder) == ["orders"]
+
+
+def test_crash_while_pulumi_runs_keeps_the_state_and_the_lock(stlv, home, pulumi, project) -> None:
+    def script(stack: FakeStack) -> None:
+        stack.save("orders")
+        raise RuntimeError("engine went away")
+
+    pulumi.script = script
+
+    result = stlv(*DEPLOY)
+
+    assert result.exit_code == 1
+    assert LOCK in home.files
+    [folder] = _work_folders(project)
+    assert _kept_state(folder) == ["orders"]
+    assert result.output.splitlines()[-3:] == [
+        "✗ 'deploy' stopped before the state of 'dev' was saved to S3: "
+        "RuntimeError: engine went away",
+        f"  It is kept in .stelvio/{folder.name}, and 'dev' stays locked.",
+        "  Fix the cause, then on this machine: stlv unlock dev && stlv deploy dev",
+    ]
+
+
+def test_error_after_the_last_save_unlocks(stlv, home, pulumi, project) -> None:
+    home.fail_writes("snapshot/", ConnectionError("network down"))
+    pulumi.script = lambda stack: stack.save("orders")
+
+    with raises(ConnectionError, match="network down"):
+        stlv(*DEPLOY)
+
+    assert resource_names(home.files[STATE]) == ["orders"]
+    assert LOCK not in home.files
+    assert _work_folders(project) == []
+
+
+def test_state_rm_that_cannot_save_unlocks_since_aws_is_unchanged(stlv, home, project) -> None:
+    home.files[STATE] = state_json("orders", "emails").encode()
+    home.fail_writes("state/", ConnectionError("network down"))
+
+    with raises(ConnectionError, match="network down"):
+        stlv(*STATE_RM)
+
+    assert resource_names(home.files[STATE]) == ["orders", "emails"]
+    assert LOCK not in home.files
+    assert _work_folders(project) == []
+
+
 # --- Lock ---
 
 

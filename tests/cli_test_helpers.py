@@ -115,7 +115,7 @@ class FakeCommandRun:
     def stop_partial_push(self) -> None:
         return None
 
-    def push_state(self) -> None:
+    def push_state(self, operation_error=None) -> None:
         return None
 
     def create_state_snapshot(self) -> None:

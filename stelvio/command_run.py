@@ -75,7 +75,7 @@ from stelvio.app import StelvioApp
 from stelvio.aws.home import AwsHome
 from stelvio.config import StelvioAppConfig
 from stelvio.context import AppContext, _ContextStore, context
-from stelvio.exceptions import StateLockedError, StelvioValidationError
+from stelvio.exceptions import StateLockedError, StateNotSavedError, StelvioValidationError
 from stelvio.home import Home
 from stelvio.project import get_dot_stelvio_dir, get_project_root, get_user_env
 from stelvio.provider import ProviderStore, aws_default_tags
@@ -358,6 +358,9 @@ class CommandRun:
         self._push_trigger: threading.Event | None = None
         self._last_pushed_hash: str | None = None
         self._had_state: bool = False
+        # From when Pulumi starts until the last save works. The folder and the lock stay while
+        # it is true.
+        self._unsaved = False
 
     def __enter__(self) -> Self:
         # 1. Load app, 2. Create home, 3. Init storage
@@ -392,7 +395,14 @@ class CommandRun:
             raise
         return self
 
-    def __exit__(self, exc_type: object, exc_val: object, exc_tb: object) -> bool:
+    def __exit__(self, exc_type: object, exc_val: BaseException | None, exc_tb: object) -> bool:
+        if self._unsaved:
+            if isinstance(exc_val, StateNotSavedError):
+                return False
+            raise self._not_saved(
+                f"'{self._command}' stopped before the state of '{self.env}' was saved to S3: "
+                f"{type(exc_val).__name__}: {exc_val}"
+            ) from exc_val
         try:
             self._unlock()
         finally:
@@ -420,19 +430,45 @@ class CommandRun:
             return json.loads(self._state_path.read_text())
         return None
 
-    def push_state(self, state: dict | None = None) -> None:
+    def push_state(
+        self, state: dict | None = None, *, operation_error: Exception | None = None
+    ) -> None:
         """Push state to S3.
 
         Args:
             state: If provided, write this dict first. Otherwise push existing Pulumi state file.
+            operation_error: Why the Pulumi operation failed, reported too if the push fails.
         """
         key = STATE_KEY.format(app=self._app_name, env=self.env)
         if state is not None:
             state_file = self._workdir / "state.json"
             state_file.write_text(json.dumps(state, indent=2))
             self._home.write_file(key, state_file)
-        else:
+            return
+        try:
             self._home.write_file(key, self._state_path)
+        except Exception as e:
+            raise self._not_saved(
+                f"Could not save the state of '{self.env}' to S3: {e}",
+                operation_error,
+            ) from e
+        self._unsaved = False
+
+    @property
+    def _command(self) -> str:
+        """The command as the user types it; `stlv dev` locks as 'dev-mode'."""
+        return self._lock_as.removesuffix("-mode")
+
+    def _not_saved(
+        self, reason: str, operation_error: Exception | None = None
+    ) -> StateNotSavedError:
+        return StateNotSavedError(
+            reason,
+            command=self._command,
+            env=self.env,
+            folder=str(self._workdir.relative_to(get_project_root())),
+            operation_error=str(operation_error) if operation_error else None,
+        )
 
     def create_state_snapshot(self) -> None:
         """Create snapshot of current state."""
@@ -450,9 +486,13 @@ class CommandRun:
         Pushes immediately when trigger_push() is called (event-driven), or after
         `interval` seconds if no events. Uses hash-based change detection to skip
         redundant pushes. This prevents data loss during long deploys.
+
+        Called right before Pulumi starts, so from here on the state counts as unsaved.
         """
         if self._push_thread is not None:
             return  # Already running
+
+        self._unsaved = True
 
         self._push_stop = threading.Event()
         self._push_trigger = threading.Event()

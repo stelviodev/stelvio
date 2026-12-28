@@ -274,7 +274,7 @@ def run_deploy(
         finally:
             run.stop_partial_push()
 
-        run.push_state()
+        run.push_state(operation_error=error_exc)
         run.create_state_snapshot()
         run.complete_update(errors=[str(error_exc)] if error_exc else None)
 
@@ -321,7 +321,7 @@ def run_dev(env: str, show_unchanged: bool = False) -> None:
         finally:
             run.stop_partial_push()
 
-        run.push_state()
+        run.push_state(operation_error=error_exc)
         run.create_state_snapshot()
         run.complete_update(errors=[str(error_exc)] if error_exc else None)
 
@@ -367,7 +367,7 @@ def run_refresh(env: str, *, json_output: bool = False) -> None:
         finally:
             run.stop_partial_push()
 
-        run.push_state()
+        run.push_state(operation_error=error_exc)
         run.complete_update(errors=[str(error_exc)] if error_exc else None)
 
         if error_exc:
@@ -415,7 +415,7 @@ def run_destroy(
         finally:
             run.stop_partial_push()
 
-        run.push_state()
+        run.push_state(operation_error=error_exc)
 
         # Delete snapshots only if all resources were destroyed
         deployment = run.stack.export_stack()

@@ -18,3 +18,20 @@ class StateLockedError(Exception):
             f"Environment locked by '{command}' since {created}. "
             f"Run 'stlv unlock {env}' to force unlock."
         )
+
+
+class StateNotSavedError(Exception):
+    """Raised when a run ends while the newest state is only in its work folder. The folder and
+    the lock stay: AWS may hold resources that the state in S3 does not know."""
+
+    def __init__(
+        self, reason: str, *, command: str, env: str, folder: str, operation_error: str | None
+    ):
+        # The run's own failure, so that machine output can report both.
+        self.operation_error = operation_error
+        super().__init__(
+            f"{reason}\n"
+            f"  It is kept in {folder}, and '{env}' stays locked.\n"
+            f"  Fix the cause, then on this machine: "
+            f"stlv unlock {env} && stlv {command} {env}"
+        )

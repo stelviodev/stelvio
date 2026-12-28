@@ -49,10 +49,14 @@ class FakeHome:
         self.uploads: list[tuple[str, bytes]] = []
         self.failed_uploads: list[str] = []
         self._failures: list[tuple[str, Exception]] = []
+        self._next_failures: list[tuple[str, Exception]] = []
         self._changed = threading.Condition()
 
-    def fail_next_write(self, prefix: str, error: Exception) -> None:
+    def fail_writes(self, prefix: str, error: Exception) -> None:
         self._failures.append((prefix, error))
+
+    def fail_next_write(self, prefix: str, error: Exception) -> None:
+        self._next_failures.append((prefix, error))
 
     def wait_until(self, condition: Callable[[], bool]) -> None:
         """Block until an upload makes `condition` true. The limit is below the 5 s timer of the
@@ -84,10 +88,11 @@ class FakeHome:
     def write_file(self, key: str, local_path: Path) -> None:
         with self._changed:
             try:
-                for failure in self._failures:
+                for failure in [*self._next_failures, *self._failures]:
                     prefix, error = failure
                     if key.startswith(prefix):
-                        self._failures.remove(failure)
+                        if failure in self._next_failures:
+                            self._next_failures.remove(failure)
                         self.failed_uploads.append(key)
                         raise error
                 self.files[key] = local_path.read_bytes()
