@@ -218,3 +218,28 @@ def test_failed_handler_fails_the_lambda(invoke, capsys, body, error_type, messa
     # What Lambda reports as errorType and errorMessage
     assert (type(error.value).__name__, str(error.value)) == (error_type, message)
     assert message in capsys.readouterr().out
+
+
+def test_request_whose_caller_gave_up_is_skipped(dev, project_cwd, capsys):
+    """AWS sends a failed queue message again. Running the old copies too would keep the
+    handler from ever catching up."""
+    log = project_cwd / "runs.txt"
+    dev.deploy(
+        "import time\n"
+        "def main(event, context):\n"
+        f"    with open({str(log)!r}, 'a') as log:\n"
+        "        log.write(event['order'] + ' ')\n"
+        "    time.sleep(event['takes'])\n"
+        "    return event['order']\n"
+    )
+
+    # The handler is still busy with the first order when the second one's caller gives up
+    for order, takes in [("first", 1.2), ("second", 0)]:
+        with raises(Exception, match="did not respond"):
+            dev.call({"order": order, "takes": takes}, timeout=0.8)
+
+    assert dev.call({"order": "third", "takes": 0}) == "third"
+    assert log.read_text().split() == ["first", "third"]
+    out = capsys.readouterr().out
+    assert "Skipped a request" in out
+    assert "clock" in out

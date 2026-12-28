@@ -3,9 +3,11 @@ import base64
 import contextlib
 import datetime
 import json
+import math
 import signal
 import socket
 import threading
+import time
 import traceback
 import uuid
 from collections.abc import Iterator
@@ -191,7 +193,21 @@ async def _handle_data_message(
         complete_msg, is_complete = reassemble_chunk(event_data, _request_chunk_buffers)
         if not is_complete:
             return
+        event_data = complete_msg
         data = {"type": "data", "event": json.dumps(complete_msg)}
+
+    # One handler runs at a time, so requests wait here. AWS sends a queue message or an async
+    # event again when its stub gave up: running the old copy too would delay the live ones until
+    # they are too late as well. Absent when the stub was deployed by an older Stelvio.
+    late_by = time.time() - event_data.get("waitsUntil", math.inf)
+    if late_by > 0:
+        Console().print(
+            f"[yellow]Skipped a request for {escape(str(event_data.get('functionName')))}: "
+            f"AWS stopped waiting for it {late_by:.1f} s ago. If this happens to every request, "
+            "check that this computer's clock is right.[/yellow]",
+            highlight=False,
+        )
+        return
 
     for handler in WebsocketHandlers.all():
         result = await handler.handle_bridge_event(data)

@@ -291,12 +291,22 @@ async def async_handler(event: object, context: object) -> object:
                 context.identity, "cognito_identity_pool_id", None
             ),
         }
+    # The stub runs with the Function's timeout. The 0.5 s left over returns the hint below,
+    # not Lambda's "Task timed out".
+    timeout = context.get_remaining_time_in_millis() / 1000 - 0.5
+    # Capped for HTTP only: there the hint must beat API Gateway's 29 s. A queue or stream
+    # would redeliver the message of a slower handler while it still runs, again and again.
+    if _is_http_request(event):
+        timeout = min(timeout, HTTP_RESPONSE_WAIT_MAX)
+    waits_until = time.time() + timeout
     # Not AWS's request id: a retry has the same one, and this stub may still hold the answer
     # another one got for an earlier attempt.
     request_id = str(uuid.uuid4())
     request_message = {
         "requestId": request_id,
         "invoke_id": request_id,
+        # `stlv dev` skips the request after this: nobody would take the answer
+        "waitsUntil": waits_until,
         "endpointId": ENDPOINT_ID,
         "functionName": FUNCTION_NAME,
         # The local handler sees the deployed function's values, as in a real invocation
@@ -326,14 +336,7 @@ async def async_handler(event: object, context: object) -> object:
     # Wait for response
     t_wait_start = time.time()
     try:
-        # The stub runs with the Function's timeout. The 0.5 s left over returns the hint below,
-        # not Lambda's "Task timed out".
-        timeout = context.get_remaining_time_in_millis() / 1000 - 0.5
-        # Capped for HTTP only: there the hint must beat API Gateway's 29 s. A queue or stream
-        # would redeliver the message of a slower handler while it still runs, again and again.
-        if _is_http_request(event):
-            timeout = min(timeout, HTTP_RESPONSE_WAIT_MAX)
-        response = await wait_for_response(ws, request_id, timeout=timeout)
+        response = await wait_for_response(ws, request_id, timeout=waits_until - time.time())
         timings["wait"] = int((time.time() - t_wait_start) * 1000)
     except Exception as e:
         raise _dev_failure(f"Error waiting for response: {e!s}") from e

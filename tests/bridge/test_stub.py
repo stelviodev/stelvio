@@ -681,6 +681,7 @@ def test_publishes_correct_request_message(
     expected_message = {
         "requestId": attempt_id,
         "invoke_id": attempt_id,
+        "waitsUntil": ANY,
         "endpointId": "test_endpoint_id",
         "functionName": "test_function",
         "lambdaEnv": lambda_env,
@@ -709,6 +710,8 @@ def test_publishes_correct_request_message(
 def test_waits_for_the_functions_remaining_time_and_caps_it_for_http(
     reset_global_state, event, remaining_ms, expected
 ):
+    # Below `handler` on purpose: the wait is up to 59.5 s, so only the limit it is given can
+    # be checked
     stub = reset_global_state
     mock_ws = AsyncMock()
     context = make_lambda_context()
@@ -718,12 +721,15 @@ def test_waits_for_the_functions_remaining_time_and_caps_it_for_http(
     with (
         patch.object(stub, "get_or_create_connection", AsyncMock(return_value=(mock_ws, True))),
         patch.object(stub, "ensure_subscribed", AsyncMock()),
-        patch.object(stub, "publish_to_appsync", AsyncMock()),
+        patch.object(stub, "publish_to_appsync", AsyncMock()) as mock_publish,
         patch.object(stub, "wait_for_response", AsyncMock(return_value=response)) as mock_wait,
     ):
         assert stub.handler(event, context) == OK
 
-    mock_wait.assert_called_once_with(mock_ws, ANY, timeout=pytest.approx(expected))
+    mock_wait.assert_called_once_with(mock_ws, ANY, timeout=pytest.approx(expected, abs=0.3))
+    # `stlv dev` is told the same limit, as a time
+    waits_until = mock_publish.call_args.args[2]["waitsUntil"]
+    assert waits_until == pytest.approx(time.time() + expected, abs=0.3)
 
 
 @patch("stelvio.bridge.remote.stub.function_stub.wait_for_response", new_callable=AsyncMock)
