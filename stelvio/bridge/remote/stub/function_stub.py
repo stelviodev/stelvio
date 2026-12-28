@@ -356,7 +356,7 @@ async def async_handler(event: object, context: object) -> object:
     timings["total"] = int((time.time() - t_start) * 1000)
 
     if response.get("success"):
-        return response["result"]
+        return json.loads(response["result"])
     # Step Functions matches the class name, a REST API authorizer's 401 the exact message
     error_class = type(str(response.get("errorType")), (Exception,), {})
     raise InvocationError(

@@ -126,7 +126,7 @@ def test_publish_success(mock_json_loads, mock_publish_to_channel):
     expected_response = {
         "requestId": "test_id",
         "success": True,
-        "result": {"statusCode": 200, "body": "OK"},
+        "result": '{"statusCode": 200, "body": "OK"}',
     }
     mock_publish_to_channel.assert_called_once_with(
         mock_ws, "/stelvio/test-app/dev/out", expected_response, api_key

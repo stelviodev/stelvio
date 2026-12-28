@@ -18,6 +18,10 @@ from stelvio.bridge.remote.infrastructure import AppSyncResource
 pytestmark = mark.usefixtures("project_cwd", "pulumi_mocks", "dev_mode_context")
 
 
+def not_json(constant):
+    raise AssertionError(f"AppSync takes only valid JSON, got {constant}")
+
+
 class AppSync:
     """Delivers each published event to the subscribers of its channel."""
 
@@ -47,6 +51,7 @@ class Connection:
                 self.frames.put_nowait(json.dumps(ack))
             case "publish":
                 for event in message["events"]:
+                    json.loads(event, parse_constant=not_json)
                     for subscriber in self.appsync.subscribers[message["channel"]]:
                         subscriber.frames.put_nowait(json.dumps({"type": "data", "event": event}))
 
@@ -127,10 +132,25 @@ def invoke(dev):
             {"price": 1.5, "count": 12345678901234567890123456789012},
             id="decimals",
         ),
+        param(
+            "{'body': b'[1, 2]'}",
+            {"body": "[1, 2]"},
+            id="bytes",
+        ),
+        param("{b'id': 7}", {"id": 7}, id="bytes_key"),
+        param("""b'{"id": 7}'""", {"id": 7}, id="json_as_bytes"),
+        param("[Order(7, b'new')]", [{"id": 7, "state": "new"}], id="namedtuple"),
+        param("float('inf')", float("inf"), id="infinity"),
+        param("Decimal('-Infinity')", float("-inf"), id="decimal_infinity"),
+        param("Decimal('1e300000')", float("inf"), id="decimal_no_float_can_hold"),
     ],
 )
 def test_result_reaches_the_caller_as_lambda_would_return_it(invoke, capsys, returned, expected):
-    source = f"from decimal import Decimal\ndef main(event, context):\n    return {returned}\n"
+    source = (
+        "from collections import namedtuple\nfrom decimal import Decimal\n"
+        "Order = namedtuple('Order', 'id state')\n"
+        f"def main(event, context):\n    return {returned}\n"
+    )
 
     result = invoke(source, {"job": "nightly"})
 
@@ -171,6 +191,18 @@ def test_handler_gets_any_json_event(invoke, capsys, event):
             "Runtime.MarshalError",
             "Unable to marshal response: Object of type datetime is not JSON serializable",
             id="result_is_not_json",
+        ),
+        param(
+            "return b'not json'",
+            "Runtime.MarshalError",
+            "Unable to marshal response: Expecting value: line 1 column 1 (char 0)",
+            id="bytes_are_not_json",
+        ),
+        param(
+            "loop = []\n    loop.append({'loop': loop})\n    return loop",
+            "Runtime.MarshalError",
+            "Unable to marshal response: Circular reference detected",
+            id="circular_result",
         ),
     ],
 )

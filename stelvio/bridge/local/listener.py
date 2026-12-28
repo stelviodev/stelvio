@@ -105,7 +105,12 @@ async def publish(  # noqa: PLR0913
     request_id = event_data["invoke_id"]
 
     if result.error_result is None:
-        response = {"requestId": request_id, "success": True, "result": result.success_result}
+        # As JSON text: a handler may return NaN, which Lambda sends on and AppSync refuses
+        response = {
+            "requestId": request_id,
+            "success": True,
+            "result": json.dumps(result.success_result),
+        }
     else:
         response = {
             "requestId": request_id,

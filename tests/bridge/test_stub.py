@@ -37,7 +37,7 @@ def make_lambda_context(request_id: str = "req-123") -> SimpleNamespace:
 
 
 def answer(request_id):
-    event = {"requestId": request_id, "success": True, "result": OK}
+    event = {"requestId": request_id, "success": True, "result": json.dumps(OK)}
     return json.dumps({"type": "data", "event": json.dumps(event)})
 
 
@@ -330,7 +330,7 @@ def test_returns_matching_response(reset_global_state):
     response_data = {
         "requestId": "test-request-123",
         "success": True,
-        "result": {"statusCode": 200},
+        "result": '{"statusCode": 200}',
     }
 
     mock_ws.recv = AsyncMock(
@@ -350,7 +350,7 @@ def test_skips_keepalive_messages(reset_global_state):
     response_data = {
         "requestId": "test-request-123",
         "success": True,
-        "result": {"statusCode": 200},
+        "result": '{"statusCode": 200}',
     }
 
     # First return keepalive, then return actual response
@@ -601,7 +601,7 @@ def test_successful_invocation(
     mock_wait_response.return_value = {
         "requestId": "req-123",
         "success": True,
-        "result": {"statusCode": 200, "body": "OK"},
+        "result": '{"statusCode": 200, "body": "OK"}',
     }
 
     event = {"httpMethod": "GET", "path": "/test"}
@@ -637,7 +637,7 @@ def test_publishes_correct_request_message(
     mock_wait_response.return_value = {
         "requestId": "req-123",
         "success": True,
-        "result": {"statusCode": 200},
+        "result": '{"statusCode": 200}',
     }
 
     event = {"httpMethod": "GET", "path": "/api/test"}
@@ -693,7 +693,7 @@ def test_waits_for_the_functions_remaining_time_and_caps_it_for_http(
     mock_ws = AsyncMock()
     context = make_lambda_context()
     context.get_remaining_time_in_millis = lambda: remaining_ms
-    response = {"requestId": "req-123", "success": True, "result": OK}
+    response = {"requestId": "req-123", "success": True, "result": json.dumps(OK)}
 
     with (
         patch.object(stub, "get_or_create_connection", AsyncMock(return_value=(mock_ws, True))),
@@ -723,7 +723,7 @@ def test_large_event_gets_chunked(
     mock_wait_response.return_value = {
         "requestId": "req-123",
         "success": True,
-        "result": {"statusCode": 200},
+        "result": '{"statusCode": 200}',
     }
 
     # Create event large enough to require chunking
@@ -770,7 +770,7 @@ def test_chunked_response_gets_reassembled(
     complete_response = {
         "requestId": "req-123",
         "success": True,
-        "result": {"statusCode": 200, "body": large_data},
+        "result": json.dumps({"statusCode": 200, "body": large_data}),
     }
 
     # Split response into chunks (simulating what dev server would do)

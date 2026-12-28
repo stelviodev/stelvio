@@ -12,7 +12,6 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
-from decimal import Decimal
 from functools import cached_property
 from hashlib import sha256
 from pathlib import Path
@@ -55,6 +54,7 @@ from stelvio.bridge._chunking import STUB_LAMBDA_ENV_KEYS
 from stelvio.bridge.local.dtos import BridgeInvocationResult
 from stelvio.bridge.local.handlers import WebsocketHandlers
 from stelvio.bridge.local.lambda_context import LambdaContext
+from stelvio.bridge.local.lambda_result import as_lambda_json
 from stelvio.bridge.remote.infrastructure import (
     _create_lambda_bridge_archive,
     discover_or_create_appsync,
@@ -699,32 +699,13 @@ def _request_line(lambda_event: object) -> tuple[str, str]:
     return str(method), str(path)
 
 
-# Lambda's own errorType for a result it can't write as JSON; the caller sees this name
-_MarshalError = type("Runtime.MarshalError", (Exception,), {})
-
-
-def _as_lambda_json(returned: object) -> object:
-    """What the caller of a deployed Lambda gets for this handler result."""
-
-    def decimal_to_number(value: object) -> int | float:
-        if not isinstance(value, Decimal):
-            raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
-        # shortcut: a fraction keeps 17 digits, Lambda keeps all; needs a raw-JSON encoder
-        return int(value) if value == value.to_integral_value() else float(value)
-
-    try:
-        return json.loads(json.dumps(returned, default=decimal_to_number))
-    except Exception as e:
-        raise _MarshalError(f"Unable to marshal response: {e}") from e
-
-
 def _run_handler(
     function: Callable[[object, LambdaContext], object], event: object, context: LambdaContext
 ) -> tuple[object, BaseException | None]:
     """Run in the worker thread. The error comes back as a value: raised through the await, a
     handler's CancelledError would look like Ctrl+C and end `stlv dev`."""
     try:
-        return _as_lambda_json(function(event, context)), None
+        return as_lambda_json(function(event, context)), None
     except BaseException as e:
         return None, e
 
