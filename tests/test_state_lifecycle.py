@@ -10,7 +10,8 @@ import signal
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -228,9 +229,10 @@ class _DeadPipe(io.StringIO):
 @fixture
 def end_reader_of(monkeypatch, tmp_path):
     """Makes every later write to this stream fail."""
-    # Rich silences a console for good once its reader is gone.
+    # Rich silences a console for good once its reader is gone, and keeps what it could not write.
     monkeypatch.setattr("stelvio.pulumi.console.quiet", False)
-    monkeypatch.setattr(import_cli_commands_module().console, "quiet", False)
+    commands = import_cli_commands_module()
+    monkeypatch.setattr(commands, "console", type(commands.console)())
     replaced = []  # the test runner reads them at the end, so they must stay alive
 
     with (tmp_path / "pipe").open("w") as pipe:
@@ -283,6 +285,12 @@ def test_failed_last_save_says_why_when_nobody_reads_stdout_any_more(
 
     assert result.exit_code == 1
     assert "✗ Could not save the state of 'dev' to S3: network down" in result.stderr.splitlines()
+
+
+def test_deploy_whose_json_nobody_reads_keeps_its_exit_code(stlv, pulumi, end_reader_of) -> None:
+    pulumi.script = lambda _stack: end_reader_of("stdout")
+
+    assert stlv(*DEPLOY, "--json").exit_code == 0
 
 
 # --- State that could not be saved ---
@@ -396,18 +404,25 @@ def test_machines_get_pulumis_error_when_ctrl_c_ends_the_last_save(stlv, home, p
     assert "'deploy' was stopped before the state of 'dev' was saved to S3" in second["message"]
 
 
-def _ctrl_c_during_the_next_save(home: FakeHome) -> threading.Event:
-    """Ctrl-C while the background save writes, which can't end before it. Returns the event of
-    the write's start."""
-    main, started = threading.get_ident(), threading.Event()
+@contextmanager
+def _ctrl_c_in_the_wait_for_a_background_save(home: FakeHome, stack: FakeStack) -> Iterator[None]:
+    """The block is the end of Pulumi's run. A background save runs since before it, and can't end
+    before the Ctrl-C that comes after it."""
+    main, saving, ended = threading.get_ident(), threading.Event(), threading.Event()
 
     def action() -> None:
-        started.set()
-        time.sleep(0.3)  # the run ends Pulumi and waits; too short can only hide a bug
+        saving.set()
+        ended.wait(4)
+        time.sleep(0.3)  # the run gets from the end of Pulumi to the wait for this save
         signal.pthread_kill(main, signal.SIGINT)
 
     home.just_before("write", STATE, action)
-    return started
+    stack.finish("orders")
+    assert saving.wait(4)
+    try:
+        yield
+    finally:
+        ended.set()
 
 
 def test_machines_get_pulumis_error_when_ctrl_c_ends_the_wait_for_a_background_save(
@@ -415,11 +430,9 @@ def test_machines_get_pulumis_error_when_ctrl_c_ends_the_wait_for_a_background_s
 ) -> None:
     def script(stack: FakeStack) -> None:
         stack.save("orders")
-        saving = _ctrl_c_during_the_next_save(home)
-        stack.finish("orders")
-        assert saving.wait(4)
-        _ctrl_c()
-        raise _pulumi_fails("Queue 'emails' failed")
+        with _ctrl_c_in_the_wait_for_a_background_save(home, stack):
+            _ctrl_c()
+            raise _pulumi_fails("Queue 'emails' failed")
 
     pulumi.script = script
 
@@ -1441,10 +1454,8 @@ def test_state_is_still_saved_in_the_background_after_the_first_ctrl_c(stlv, hom
 def test_first_ctrl_c_while_waiting_for_a_background_save_still_saves(stlv, home, pulumi) -> None:
     def script(stack: FakeStack) -> None:
         stack.save("orders")
-        saving = _ctrl_c_during_the_next_save(home)
-        stack.finish("orders")
-        assert saving.wait(4)
-        stack.save("orders", "emails")
+        with _ctrl_c_in_the_wait_for_a_background_save(home, stack):
+            stack.save("orders", "emails")
 
     pulumi.script = script
 
@@ -1456,14 +1467,17 @@ def test_first_ctrl_c_while_waiting_for_a_background_save_still_saves(stlv, home
     assert LOCK not in home.files
 
 
-def test_first_ctrl_c_leaves_machine_output_parseable(stlv, pulumi) -> None:
+@mark.parametrize("command", [DEPLOY, REFRESH, DESTROY], ids=lambda c: c[0])
+def test_first_ctrl_c_leaves_machine_output_parseable(command, stlv, home, pulumi) -> None:
+    home.files[STATE] = state_json("orders").encode()
+
     def script(_stack: FakeStack) -> None:
         _ctrl_c()
         raise _pulumi_fails("update canceled")
 
     pulumi.script = script
 
-    assert json.loads(stlv(*DEPLOY, "--json").stdout)["status"] == "failed"
+    assert json.loads(stlv(*command, "--json").stdout)["status"] == "failed"
 
 
 def test_dev_does_not_start_its_server_after_a_ctrl_c_that_pulumi_missed(
