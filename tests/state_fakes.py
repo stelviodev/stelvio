@@ -192,7 +192,7 @@ class FakeStack:
         self._on_event: Callable[[EngineEvent], None] | None = None
         self._sequence = itertools.count(1)
         if not state_file.exists():
-            state_file.parent.mkdir(parents=True)
+            state_file.parent.mkdir(parents=True, exist_ok=True)
             state_file.write_text(state_json())
 
     @property

@@ -4,6 +4,7 @@ work folder. The real commands run on an in-memory home and a fake Pulumi stack.
 The storage keys are written out here on purpose: an older CLI reads the same bucket."""
 
 import json
+import shutil
 import signal
 import sys
 import threading
@@ -744,13 +745,40 @@ def test_unlock_that_cannot_save_either_keeps_the_state_and_the_lock(
 
 def test_unlock_of_a_run_that_stopped_before_it_read_the_state(stlv, home, project) -> None:
     home.files[STATE] = state_json("orders").encode()
-    home.files[LOCK] = _lock_of_another_machine()
-    (project / ".stelvio" / "run-1").mkdir()
+    home.fail("read", STATE, ConnectionError("network down"), once=True)
+    home.fail("delete", LOCK, ConnectionError("network down"), once=True)
+    with raises(ConnectionError, match="network down"):
+        stlv(*DEPLOY)
+    [_] = _work_folders(project)
 
     result = stlv("unlock", "dev")
 
     assert result.exit_code == 0
-    assert home.files == {STATE: state_json("orders").encode()}
+    assert LOCK not in home.files
+    assert home.files[STATE] == state_json("orders").encode()
+
+
+def test_unlock_stops_at_a_folder_copied_without_its_hidden_files_unless_forced(
+    stlv, home, pulumi, project
+) -> None:
+    home.files[STATE] = state_json("orders").encode()
+    _leave_unsaved_state(stlv, home, pulumi, "orders", "emails")
+    [folder] = _work_folders(project)
+    shutil.rmtree(folder / ".pulumi")
+    before = dict(home.files)
+
+    result = stlv("unlock", "dev")
+
+    assert result.exit_code == 1
+    [error, *_, force] = result.output.splitlines()[-3:]
+    assert f"No state in .stelvio/{folder.name}" in error
+    assert ".pulumi" in error
+    assert force.endswith(": stlv unlock dev --force")
+    assert home.files == before
+
+    assert stlv("unlock", "dev", "--force").exit_code == 0
+    assert LOCK not in home.files
+    assert resource_names(home.files[STATE]) == ["orders"]
 
 
 def test_unlock_without_a_lock_ignores_an_old_folder(stlv, home, pulumi) -> None:

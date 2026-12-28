@@ -261,7 +261,15 @@ def _save_kept_state(  # noqa: PLR0913
         )
     state_path = _state_path(workdir, app, env)
     if not state_path.exists():
-        return False  # the run stopped before it read the state
+        # A run makes this folder before it locks, so with it, the run stopped before it read
+        # the state.
+        if force or state_path.parent.exists():
+            return False
+        raise UnlockStoppedError(
+            f"No state in {_relative(workdir)}: its hidden folder .pulumi is missing\n"
+            f"  If you copied the folder here, copy it again with its hidden files.\n"
+            f"  To go on from the last state saved to S3 instead: stlv unlock {env} --force"
+        )
     try:
         json.loads(state_path.read_bytes())
     except ValueError as e:
@@ -470,7 +478,8 @@ class CommandRun:
         # 5. Generate update ID and create workdir
         self._update_id = _generate_update_id()
         self._workdir = get_dot_stelvio_dir() / self._update_id
-        self._workdir.mkdir(parents=True, exist_ok=True)
+        # With the folder of the state file: `unlock` takes a missing one for a broken copy.
+        self._state_path.parent.mkdir(parents=True, exist_ok=True)
         # If anything fails after workdir creation, we need to clean up manually
         # because __exit__ only runs if __enter__ completes successfully
         try:
