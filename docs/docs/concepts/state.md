@@ -80,14 +80,14 @@ If a command stops in the middle of creating a resource, AWS may finish creating
   Check AWS. If it exists, delete it before you deploy, or you may get a second one.
 ```
 
-A new resource can take a minute to show up in AWS. If you don't see it, wait and look again before you deploy.
-
 If the state already holds a live resource under that name, only a second copy would be a leftover, and `stlv unlock` says which one to keep:
 
 ```
 ⚠ A second copy may exist: orders (SQS Queue)
   Keep 'https://sqs.us-east-1.amazonaws.com/123456789012/shop-prod-orders-1a2b3c4', the one Stelvio manages. If AWS has another, delete only that one.
 ```
+
+A new resource may not show up in AWS right away. If you don't see it, look again after a minute, before you deploy or clear the warning.
 
 `stlv diff` and `stlv deploy` warn about the resource too. Once you have checked AWS, clear the warning with `stlv state repair -e prod`.
 
