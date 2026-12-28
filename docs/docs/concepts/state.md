@@ -38,7 +38,7 @@ While `deploy`, `dev`, `refresh` or `destroy` changes your infrastructure, Stelv
 If the last upload fails, the folder stays and the environment stays locked:
 
 ```
-✗ Could not save the state of 'staging' to S3: ExpiredToken
+✗ Could not save the state of 'staging' to S3: Failed to upload [...]: An error occurred (ExpiredToken) when calling the PutObject operation (reached max retries: 2): The provided token has expired.
   It is kept in .stelvio/20261228135057-335c702b, and 'staging' stays locked.
   Fix the cause, then on this machine: stlv unlock staging && stlv deploy staging
 ```
@@ -79,6 +79,8 @@ If a command stops in the middle of creating a resource, AWS may finish creating
 ⚠ Was being created when the run stopped: orders (SQS Queue)
   Check AWS. If it exists, delete it before you deploy, or you may get a second one.
 ```
+
+A new resource can take a minute to show up in AWS. If you don't see it, wait and look again before you deploy.
 
 If the state already holds a live resource under that name, only a second copy would be a leftover, and `stlv unlock` says which one to keep:
 
