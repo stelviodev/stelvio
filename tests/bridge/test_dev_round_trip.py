@@ -9,6 +9,7 @@ import signal
 import sys
 import time
 from collections import defaultdict
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -397,28 +398,59 @@ def test_error_with_half_an_emoji_reaches_the_caller_and_the_terminal(
 
 
 @mark.parametrize("stream", ["stdout", "stderr"])
-def test_handler_file_that_wraps_a_stream_keeps_the_terminal_open(dev, monkeypatch, stream):
-    """The usual way to print UTF-8. Lambda imports the file once, `stlv dev` for each call, and a
+@mark.parametrize(
+    "wrapper",
+    [
+        param("io.TextIOWrapper(sys.{0}.buffer, encoding='utf-8')", id="buffer"),
+        param("io.TextIOWrapper(sys.{0}.detach(), encoding='utf-8')", id="detach"),
+        param("codecs.getwriter('utf-8')(sys.{0}.detach())", id="codecs"),
+        param("open(sys.{0}.fileno(), 'w', encoding='utf-8')", id="fileno"),
+    ],
+)
+def test_handler_file_that_wraps_a_stream_keeps_the_terminal_open(
+    dev, monkeypatch, tmp_path, stream, wrapper
+):
+    """The usual ways to print UTF-8. Lambda imports the file once, `stlv dev` for each call, and a
     wrapper nobody holds any more closes what it wraps."""
-    terminal = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
-    monkeypatch.setattr(sys, stream, terminal)
     dev.deploy(
-        "import io, sys\n"
-        f"sys.{stream} = io.TextIOWrapper(sys.{stream}.buffer, encoding='utf-8')\n"
+        "import codecs, io, sys\n"
+        f"sys.{stream} = {wrapper.format(stream)}\n"
         "def main(event, context):\n"
         f"    print('order', event['order'], file=sys.{stream})\n"
         "    return event['order']\n"
     )
 
+    terminal = tmp_path / "terminal"  # a real file, as what happens to its descriptor counts
+    monkeypatch.setattr(sys, stream, terminal.open("w", encoding="utf-8"))
+
     assert [dev.call({"order": n}) for n in (1, 2, 3)] == [1, 2, 3]
 
-    terminal.seek(0)
-    shown = terminal.read()
+    getattr(sys, stream).close()
+
+    shown = terminal.read_text(encoding="utf-8")
     assert [line for line in shown.splitlines() if line.startswith("order")] == [
         "order 1",
         "order 2",
         "order 3",
     ]
+
+
+def open_files():
+    return len(list(Path("/dev/fd").iterdir()))
+
+
+def test_log_file_a_handler_file_opens_as_stdout_is_closed_after_its_call(dev, tmp_path):
+    source = (
+        "import sys\nsys.stdout = open({!r}, 'a')\ndef main(event, context):\n    return event\n"
+    )
+    dev.deploy(source.format(str(tmp_path / "log")))
+    dev.call(0)
+    before = open_files()
+
+    for n in range(5):
+        dev.call(n)
+
+    assert open_files() == before
 
 
 @mark.parametrize("replacement", ["ToLog()", "None"])
@@ -435,6 +467,17 @@ def test_handler_file_that_replaces_stdout_does_not_hide_its_requests(dev, capsy
 
     assert [dev.call({"order": n}) for n in (1, 2)] == [{"order": 1}, {"order": 2}]
     assert capsys.readouterr().out.count("functions/job.py:main") == 2
+
+
+def test_stdout_with_only_what_print_needs_does_not_end_stlv_dev(dev, monkeypatch):
+    """Such as one the user's `stlv_app.py` sets, to write to a log too. It has no `encoding`."""
+    shown = []
+    tee = SimpleNamespace(write=shown.append, flush=lambda: None)
+    monkeypatch.setattr(sys, "stdout", tee)
+    dev.deploy("def main(event, context):\n    return event\n")
+
+    assert [dev.call({"order": n}) for n in (1, 2)] == [{"order": 1}, {"order": 2}]
+    assert "".join(shown).count("functions/job.py:main") == 2
 
 
 @mark.parametrize(("status", "shown_status"), [(418, "\\u274c\\U0001fad6"), ("2é", "2\\xe9")])

@@ -17,7 +17,16 @@ from stelvio.bridge.local import listener
 
 
 @pytest.mark.parametrize(
-    "interrupt_phase", ["parent", "import", "own_signal_handlers", "own_alarm", "worker"]
+    "interrupt_phase",
+    [
+        "parent",
+        "import",
+        "own_signal_handlers",
+        "own_alarm",
+        "detached_stdout",
+        "detached_stderr",
+        "worker",
+    ],
 )
 def test_cli_interrupt_exits_with_blocked_handler(interrupt_phase, tmp_path):
     if interrupt_phase == "worker" and not hasattr(signal, "pthread_kill"):

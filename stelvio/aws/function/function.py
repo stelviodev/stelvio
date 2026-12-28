@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import importlib
 import importlib.util
+import io
 import json
 import logging
 import os
@@ -418,7 +419,7 @@ class Function(
         folder = self.config.folder_path
         add_paths = [str(project_root / folder)] if folder else []
 
-        with temporary_environment(new_environ, add_paths):
+        with temporary_environment(new_environ, add_paths), _terminal_streams_restored():
             success, error, run_time = await asyncio.get_running_loop().run_in_executor(
                 _DEV_HANDLER_EXECUTOR,
                 _import_and_run_handler,
@@ -711,6 +712,11 @@ def _import_and_run_handler(
         error = e
     finally:
         run_time = 0.0 if started is None else time.perf_counter() - started
+        # What the handler printed into a stream of its own. Here, not on the main thread: a stream
+        # whose lock the handler still holds would block Ctrl+C there.
+        for stream in (sys.stdout, sys.stderr):
+            with suppress(Exception):  # None, or an object with only a `write`
+                stream.flush()
         asyncio.set_event_loop(None)
         # It can't be closed while a thread the file started runs it
         with suppress(RuntimeError):
@@ -751,19 +757,13 @@ def _signal_handlers_ignored() -> Generator[None, None, None]:
         asyncio.SelectorEventLoop.add_signal_handler = set_loop_handler
 
 
-# Held for good: a collected `TextIOWrapper(sys.stdout.buffer)` closes the terminal under it
-_replaced_streams = []
-
-
 @contextmanager
 def temporary_environment(
     new_environ: dict[str, str], add_paths: list[str]
 ) -> Generator[None, None, None]:
-    """Set environment variables and sys.path for one call. What its handler file replaced of
-    sys.stdout and sys.stderr is undone too."""
+    """Set environment variables and sys.path for one call."""
     original_environ = os.environ.copy()
     original_path = sys.path.copy()
-    original_streams = {name: getattr(sys, name) for name in ("stdout", "stderr")}
     try:
         os.environ.update(new_environ)
         for path in add_paths:
@@ -774,14 +774,55 @@ def temporary_environment(
         os.environ.clear()
         os.environ.update(original_environ)
         sys.path[:] = original_path
-        for name, original in original_streams.items():
-            replaced = getattr(sys, name)
-            if replaced is original:
-                continue
-            setattr(sys, name, original)
-            _replaced_streams.append(replaced)
-            with suppress(Exception):  # None, or an object with only a `write`
-                replaced.flush()
+
+
+# Held for good: a collected `TextIOWrapper(sys.stdout.buffer)` closes the terminal under it
+_terminal_wrappers = []
+
+
+@contextmanager
+def _terminal_streams_restored() -> Generator[None, None, None]:
+    """Undo what a handler file did to sys.stdout and sys.stderr, for one call."""
+    originals = {name: getattr(sys, name) for name in ("stdout", "stderr")}
+    filenos = {name: _fileno(stream) for name, stream in originals.items()}
+    # A detached stream forgets these
+    settings = {
+        name: {
+            "buffer": stream.buffer,
+            "encoding": stream.encoding,
+            "errors": stream.errors,
+            "line_buffering": stream.line_buffering,
+            "write_through": stream.write_through,
+        }
+        for name, stream in originals.items()
+        if isinstance(stream, io.TextIOWrapper)
+    }
+    try:
+        yield
+    finally:
+        for name, original in originals.items():
+            replaced = getattr(sys, name, None)
+            # Not every replacement: a log file has to close, and an object of the file's own
+            # class keeps its whole module alive
+            if replaced is not original and isinstance(replaced, io.IOBase):
+                fileno = _fileno(replaced)
+                if fileno is not None and fileno == filenos[name]:
+                    _terminal_wrappers.append(replaced)
+            detached = name in settings and _is_detached(original)
+            setattr(sys, name, io.TextIOWrapper(**settings[name]) if detached else original)
+
+
+def _fileno(stream: object) -> int | None:
+    with suppress(Exception):  # None, closed, in memory, or a class with only a `write`
+        return stream.fileno()
+    return None
+
+
+def _is_detached(stream: io.TextIOWrapper) -> bool:
+    try:
+        return stream.buffer is None
+    except ValueError:
+        return True
 
 
 def _evict_project_modules(project_root: Path) -> None:

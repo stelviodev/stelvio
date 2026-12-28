@@ -37,6 +37,12 @@ HANDLER_FILES = {
         "    blocked_handler(event, context)\n"
     ),
 }
+for stream in ("stdout", "stderr"):
+    HANDLER_FILES[f"detached_{stream}"] = (
+        "import io, sys\n"
+        "from __main__ import blocked_handler as main\n"
+        f"sys.{stream} = io.TextIOWrapper(sys.{stream}.detach(), encoding='utf-8')\n"
+    )
 HANDLER_FILE = "from __main__ import blocked_handler as main\n"
 
 handler_started = Event()

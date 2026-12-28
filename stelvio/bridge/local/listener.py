@@ -117,7 +117,9 @@ def _shown(text: str, style: str = "") -> Text:
     """Text from outside, for a Rich print. A `Text`, as Rich reads markup and emoji codes such as
     `:secret:` in a `str`. Without what the terminal can't write: the print would raise on that and
     hide the error it is part of."""
-    return Text(_writable(text, sys.stdout.encoding or "utf-8"), style)
+    # A stdout the user's `stlv_app.py` replaced may have only a `write`
+    encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+    return Text(_writable(text, encoding), style)
 
 
 async def publish(  # noqa: PLR0913
