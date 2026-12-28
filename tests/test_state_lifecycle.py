@@ -289,6 +289,21 @@ def test_machines_get_pulumis_error_before_the_failed_save(command, stlv, home, 
     assert "Could not save the state of 'dev' to S3: network down" in second["message"]
 
 
+def test_machines_get_pulumis_error_when_ctrl_c_ends_the_last_save(stlv, home, pulumi) -> None:
+    home.just_before("write", STATE, _ctrl_c)
+
+    def script(stack: FakeStack) -> None:
+        stack.save("orders")
+        raise _pulumi_fails("Queue 'emails' failed")
+
+    pulumi.script = script
+
+    [first, second] = _last_document(stlv(*DEPLOY, "--json").output)["errors"]
+
+    assert "Queue 'emails' failed" in first["message"]
+    assert "'deploy' was stopped before the state of 'dev' was saved to S3" in second["message"]
+
+
 def test_failed_deploy_that_cannot_save_shows_both_errors(stlv, home, pulumi, project) -> None:
     home.fail("write", "state/", ConnectionError("network down"))
 

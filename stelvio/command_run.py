@@ -464,6 +464,7 @@ class CommandRun:
         # From when Pulumi starts until the last save works. The folder and the lock stay while
         # it is true.
         self._unsaved = False
+        self._operation_error: Exception | None = None
         self._ctrl_c_count = 0
         self._previous_ctrl_c_handler: Callable | int | None = None
         self._display: RichDeploymentHandler | None = None
@@ -557,8 +558,10 @@ class CommandRun:
 
         Args:
             state: If provided, write this dict first. Otherwise push existing Pulumi state file.
-            operation_error: Why the Pulumi operation failed, reported too if the push fails.
+            operation_error: Why the Pulumi operation failed, reported too if the push fails or
+                Ctrl-C ends it.
         """
+        self._operation_error = operation_error
         key = STATE_KEY.format(app=self._app_name, env=self.env)
         if state is not None:
             self._state_path.write_text(json.dumps(state, indent=2))
@@ -569,7 +572,6 @@ class CommandRun:
         except Exception as e:
             raise self._not_saved(
                 f"Could not save the state of '{self.env}' to S3: {e}",
-                operation_error,
                 run_again=_typed_command(self._lock_as),
             ) from e
         self._unsaved = False
@@ -577,7 +579,6 @@ class CommandRun:
     def _not_saved(
         self,
         reason: str,
-        operation_error: Exception | None = None,
         *,
         run_again: str | None = None,
         interrupted: bool = False,
@@ -587,7 +588,7 @@ class CommandRun:
             run_again=run_again,
             env=self.env,
             folder=_relative(self._workdir),
-            operation_error=str(operation_error) if operation_error else None,
+            operation_error=str(self._operation_error) if self._operation_error else None,
             interrupted=interrupted,
         )
 
