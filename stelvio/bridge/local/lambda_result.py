@@ -12,7 +12,7 @@ from decimal import Decimal
 _MAX_INT_DIGITS = 4300
 
 # Lambda's own errorType for a result it can't write as JSON; the caller sees this name
-MarshalError = type("Runtime.MarshalError", (Exception,), {})
+_MarshalError = type("Runtime.MarshalError", (Exception,), {})
 
 
 def as_lambda_json(returned: object) -> object:
@@ -22,22 +22,28 @@ def as_lambda_json(returned: object) -> object:
         text = returned.decode() if isinstance(returned, bytes) else json.dumps(_plain(returned))
         return json.loads(text)
     except Exception as e:
-        raise MarshalError(f"Unable to marshal response: {e}") from e
+        limit = (
+            "dev mode can return bytes only when they hold JSON: "
+            if isinstance(returned, bytes)
+            else ""
+        )
+        raise _MarshalError(f"Unable to marshal response: {limit}{e}") from e
 
 
 def _plain(value: object, parents: tuple[int, ...] = ()) -> object:
     """`value` with what Lambda's encoder writes and `json` doesn't, or writes differently,
-    replaced: bytes, Decimals and namedtuples."""
+    replaced: bytes, Decimals and what has an `_asdict()`, such as a namedtuple."""
     if isinstance(value, bytes):
         return value.decode()
     if isinstance(value, Decimal):
         return _number(value)
-    if not isinstance(value, dict | list | tuple):
+    is_record = hasattr(value, "_asdict")
+    if not is_record and not isinstance(value, dict | list | tuple):
         return value
     if id(value) in parents:
         raise ValueError("Circular reference detected")
     parents = (*parents, id(value))
-    if hasattr(value, "_asdict"):
+    if is_record:
         value = value._asdict()
     if isinstance(value, dict):
         return {

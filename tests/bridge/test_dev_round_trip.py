@@ -140,6 +140,8 @@ def invoke(dev):
         param("{b'id': 7}", {"id": 7}, id="bytes_key"),
         param("""b'{"id": 7}'""", {"id": 7}, id="json_as_bytes"),
         param("[Order(7, b'new')]", [{"id": 7, "state": "new"}], id="namedtuple"),
+        # Such as a SQLAlchemy `Row`
+        param("[Record()]", [{"id": 7, "state": "new"}], id="record_that_is_no_tuple"),
         param("float('inf')", float("inf"), id="infinity"),
         param("Decimal('-Infinity')", float("-inf"), id="decimal_infinity"),
         param("Decimal('1e300000')", float("inf"), id="decimal_no_float_can_hold"),
@@ -149,6 +151,9 @@ def test_result_reaches_the_caller_as_lambda_would_return_it(invoke, capsys, ret
     source = (
         "from collections import namedtuple\nfrom decimal import Decimal\n"
         "Order = namedtuple('Order', 'id state')\n"
+        "class Record:\n"
+        "    def _asdict(self):\n"
+        "        return {'id': 7, 'state': b'new'}\n"
         f"def main(event, context):\n    return {returned}\n"
     )
 
@@ -227,7 +232,8 @@ def test_terminal_names_the_request(invoke, capsys, event, method, path):
         param(
             "return b'not json'",
             "Runtime.MarshalError",
-            "Unable to marshal response: Expecting value: line 1 column 1 (char 0)",
+            "Unable to marshal response: dev mode can return bytes only when they hold JSON: "
+            "Expecting value: line 1 column 1 (char 0)",
             id="bytes_are_not_json",
         ),
         param(
