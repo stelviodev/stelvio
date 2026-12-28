@@ -367,6 +367,18 @@ def test_state_rm_that_cannot_save_unlocks_since_aws_is_unchanged(stlv, home, pr
     assert _work_folders(project) == []
 
 
+def test_state_rm_that_could_not_save_is_not_applied_by_a_later_unlock(stlv, home) -> None:
+    home.files[STATE] = state_json("orders", "emails").encode()
+    home.fail("write", "state/", ConnectionError("network down"), once=True)
+    home.fail("delete", LOCK, ConnectionError("network down"), once=True)
+    with raises(ConnectionError, match="network down"):
+        stlv(*STATE_RM)
+
+    assert stlv("unlock", "dev").exit_code == 0
+
+    assert resource_names(home.files[STATE]) == ["orders", "emails"]
+
+
 # --- Lock ---
 
 

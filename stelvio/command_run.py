@@ -557,15 +557,19 @@ class CommandRun:
         """Push state to S3.
 
         Args:
-            state: If provided, write this dict first. Otherwise push existing Pulumi state file.
+            state: If provided, push this dict. Otherwise push existing Pulumi state file.
             operation_error: Why the Pulumi operation failed, reported too if the push fails or
                 Ctrl-C ends it.
         """
         self._operation_error = operation_error
         key = STATE_KEY.format(app=self._app_name, env=self.env)
         if state is not None:
-            self._state_path.write_text(json.dumps(state, indent=2))
-            self._home.write_file(key, self._state_path)
+            # Pulumi's file changes last: `stlv unlock` pushes that one, and must not apply a
+            # change the user saw fail.
+            changed_path = self._workdir / "changed_state.json"
+            changed_path.write_text(json.dumps(state, indent=2))
+            self._home.write_file(key, changed_path)
+            changed_path.replace(self._state_path)
             return
         try:
             self._home.write_file(key, self._state_path)
