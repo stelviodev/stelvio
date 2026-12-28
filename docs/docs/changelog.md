@@ -10,7 +10,7 @@
 
 ### Bug Fixes
 
-- **`Ctrl+C` stops `stlv dev` even while a handler runs or its file is imported.** Before, it could hang for up to 5 minutes.
+- **`Ctrl+C` stops `stlv dev` even while a handler runs or its file is imported.** Before, it could hang for minutes.
 - **`asyncio.run()` at the top of a handler file works in `stlv dev`.** Before, it worked only on Lambda.
 - **`stlv dev` matches the deployed Lambda.** `context.function_name` and the `AWS_LAMBDA_*` env vars are set, and a request waits for the Function's `timeout` (up to 25 s for HTTP), not 16 s.
 - **A handler that fails in `stlv dev` now fails its Lambda.** Queues, streams and `Cron` retry it, and a `RestApi` authorizer's `raise Exception("Unauthorized")` is a 401. Before, AWS saw a success and dropped the message. While `stlv dev` is off, a queue keeps its messages until they expire or move to the dead-letter queue. → [Errors and retries](concepts/dev-mode.md#errors-and-retries)
