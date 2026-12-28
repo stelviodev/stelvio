@@ -381,17 +381,13 @@ class CommandRun:
             # 6. Lock if needed
             if self._lock_as:
                 self._lock()
-                self._locked = True
             # 7. Pull state (save whether state existed on S3)
             self._had_state = self._pull()
             # 8. Create Pulumi stack (skip for state_only mode)
             if not self._state_only:
                 self._stack = _create_stack(ctx, passphrase, self._workdir)
-        except Exception:
-            if self._locked:
-                self._unlock()
-            if not os.environ.get("STLV_NO_CLEANUP"):
-                shutil.rmtree(self._workdir)
+        except BaseException:  # Ctrl-C too: nothing changed yet, so the lock must not stay
+            self._clean_up()
             raise
         return self
 
@@ -403,13 +399,15 @@ class CommandRun:
                 f"'{self._command}' stopped before the state of '{self.env}' was saved to S3: "
                 f"{type(exc_val).__name__}: {exc_val}"
             ) from exc_val
-        try:
-            self._unlock()
-        finally:
-            if not os.environ.get("STLV_NO_CLEANUP"):
-                shutil.rmtree(self._workdir)
-
+        self._clean_up()
         return False
+
+    def _clean_up(self) -> None:
+        """Unlock, then delete the work folder. When the unlock fails the folder stays, so that
+        `stlv unlock` finds it."""
+        self._unlock()
+        if not os.environ.get("STLV_NO_CLEANUP"):
+            shutil.rmtree(self._workdir)
 
     @property
     def stack(self) -> Stack:
@@ -441,9 +439,8 @@ class CommandRun:
         """
         key = STATE_KEY.format(app=self._app_name, env=self.env)
         if state is not None:
-            state_file = self._workdir / "state.json"
-            state_file.write_text(json.dumps(state, indent=2))
-            self._home.write_file(key, state_file)
+            self._state_path.write_text(json.dumps(state, indent=2))
+            self._home.write_file(key, self._state_path)
             return
         try:
             self._home.write_file(key, self._state_path)
@@ -594,10 +591,7 @@ class CommandRun:
         """Acquire lock. Raises StateLocked if already locked."""
         key = LOCK_KEY.format(app=self._app_name, env=self.env)
 
-        if self._home.file_exists(key):
-            lock_path = self._workdir / "existing_lock.json"
-            self._home.read_file(key, lock_path)
-            lock_info = json.loads(lock_path.read_text())
+        if lock_info := self._read_lock():
             raise StateLockedError(
                 command=lock_info["command"],
                 created=lock_info["created"],
@@ -614,10 +608,24 @@ class CommandRun:
         }
         lock_path = self._workdir / "lock.json"
         lock_path.write_text(json.dumps(lock_info))
-        self._home.write_file(key, lock_path)
+        try:
+            self._home.write_file(key, lock_path)
+        except BaseException:
+            # The write may have reached storage before it failed or Ctrl-C came.
+            written = self._read_lock()
+            self._locked = written is not None and written["update_id"] == self._update_id
+            raise
+        self._locked = True
 
         # Create update record (audit trail)
         self._create_update()
+
+    def _read_lock(self) -> dict | None:
+        key = LOCK_KEY.format(app=self._app_name, env=self.env)
+        lock_path = self._workdir / "existing_lock.json"
+        if not self._home.read_file(key, lock_path):
+            return None
+        return json.loads(lock_path.read_text())
 
     def _create_update(self) -> None:
         """Create update record when operation starts."""

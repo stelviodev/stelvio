@@ -3,9 +3,12 @@
 import itertools
 import json
 import threading
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Literal
 
 from pulumi.automation import LocalWorkspaceOptions, OpType
 from pulumi.automation.events import (
@@ -39,6 +42,18 @@ def resource_names(state: str | bytes) -> list[str]:
     return [r["urn"].split("::")[-1] for r in resources if r["type"] != "pulumi:pulumi:Stack"]
 
 
+@dataclass(frozen=True)
+class _Failure:
+    operation: str
+    prefix: str
+    error: BaseException
+    once: bool
+    after: bool
+
+    def matches(self, operation: str, key: str) -> bool:
+        return self.operation == operation and key.startswith(self.prefix)
+
+
 class FakeHome:
     """A `Home` that outlives a run, as the bucket and the parameters do."""
 
@@ -48,15 +63,37 @@ class FakeHome:
         self.storage: str | None = None
         self.uploads: list[tuple[str, bytes]] = []
         self.failed_uploads: list[str] = []
-        self._failures: list[tuple[str, Exception]] = []
-        self._next_failures: list[tuple[str, Exception]] = []
+        self._failures: list[_Failure] = []
         self._changed = threading.Condition()
 
-    def fail_writes(self, prefix: str, error: Exception) -> None:
-        self._failures.append((prefix, error))
+    def fail(
+        self,
+        operation: Literal["read", "write", "delete"],
+        prefix: str,
+        error: BaseException,
+        *,
+        once: bool = False,
+        after: bool = False,
+    ) -> None:
+        """Raise `error` for keys under `prefix`; with `after`, once storage has done the work."""
+        self._failures.append(_Failure(operation, prefix, error, once, after))
 
-    def fail_next_write(self, prefix: str, error: Exception) -> None:
-        self._next_failures.append((prefix, error))
+    @contextmanager
+    def _operation(self, operation: str, key: str) -> Iterator[None]:
+        with self._changed:
+            found = [f for f in self._failures if f.matches(operation, key)]
+            if found and found[0].once:
+                self._failures.remove(found[0])
+            try:
+                if found and not found[0].after:
+                    if operation == "write":
+                        self.failed_uploads.append(key)
+                    raise found[0].error
+                yield
+                if found:
+                    raise found[0].error
+            finally:
+                self._changed.notify_all()
 
     def wait_until(self, condition: Callable[[], bool]) -> None:
         """Block until an upload makes `condition` true. The limit is below the 5 s timer of the
@@ -79,29 +116,21 @@ class FakeHome:
         return self.storage
 
     def read_file(self, key: str, local_path: Path) -> bool:
-        if key not in self.files:
-            return False
-        local_path.parent.mkdir(parents=True, exist_ok=True)
-        local_path.write_bytes(self.files[key])
-        return True
+        with self._operation("read", key):
+            if key not in self.files:
+                return False
+            local_path.parent.mkdir(parents=True, exist_ok=True)
+            local_path.write_bytes(self.files[key])
+            return True
 
     def write_file(self, key: str, local_path: Path) -> None:
-        with self._changed:
-            try:
-                for failure in [*self._next_failures, *self._failures]:
-                    prefix, error = failure
-                    if key.startswith(prefix):
-                        if failure in self._next_failures:
-                            self._next_failures.remove(failure)
-                        self.failed_uploads.append(key)
-                        raise error
-                self.files[key] = local_path.read_bytes()
-                self.uploads.append((key, self.files[key]))
-            finally:
-                self._changed.notify_all()
+        with self._operation("write", key):
+            self.files[key] = local_path.read_bytes()
+            self.uploads.append((key, self.files[key]))
 
     def delete_file(self, key: str) -> None:
-        self.files.pop(key, None)
+        with self._operation("delete", key):
+            self.files.pop(key, None)
 
     def file_exists(self, key: str) -> bool:
         return key in self.files

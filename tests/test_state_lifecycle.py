@@ -194,7 +194,7 @@ def test_failed_last_save_keeps_the_state_and_the_lock(
     command, stlv, home, pulumi, project
 ) -> None:
     home.files[STATE] = state_json("orders").encode()
-    home.fail_writes("state/", ConnectionError("network down"))
+    home.fail("write", "state/", ConnectionError("network down"))
     pulumi.script = lambda stack: stack.save("orders", "emails")
 
     result = stlv(*command)
@@ -225,7 +225,7 @@ def test_failed_last_save_is_reported_to_machines(  # noqa: PLR0913
     operation_fails, command, event, stlv, home, pulumi, project
 ) -> None:
     home.files[STATE] = state_json("orders").encode()
-    home.fail_writes("state/", ConnectionError("network down"))
+    home.fail("write", "state/", ConnectionError("network down"))
 
     def script(_stack: FakeStack) -> None:
         if operation_fails:
@@ -260,7 +260,7 @@ def test_failed_last_save_is_reported_to_machines(  # noqa: PLR0913
 
 
 def test_failed_deploy_that_cannot_save_shows_both_errors(stlv, home, pulumi, project) -> None:
-    home.fail_writes("state/", ConnectionError("network down"))
+    home.fail("write", "state/", ConnectionError("network down"))
 
     def script(stack: FakeStack) -> None:
         stack.save("orders")
@@ -300,7 +300,7 @@ def test_crash_while_pulumi_runs_keeps_the_state_and_the_lock(stlv, home, pulumi
 
 
 def test_error_after_the_last_save_unlocks(stlv, home, pulumi, project) -> None:
-    home.fail_writes("snapshot/", ConnectionError("network down"))
+    home.fail("write", "snapshot/", ConnectionError("network down"))
     pulumi.script = lambda stack: stack.save("orders")
 
     with raises(ConnectionError, match="network down"):
@@ -313,7 +313,7 @@ def test_error_after_the_last_save_unlocks(stlv, home, pulumi, project) -> None:
 
 def test_state_rm_that_cannot_save_unlocks_since_aws_is_unchanged(stlv, home, project) -> None:
     home.files[STATE] = state_json("orders", "emails").encode()
-    home.fail_writes("state/", ConnectionError("network down"))
+    home.fail("write", "state/", ConnectionError("network down"))
 
     with raises(ConnectionError, match="network down"):
         stlv(*STATE_RM)
@@ -405,6 +405,62 @@ def test_lock_is_released_when_the_stack_cannot_be_opened(
     assert LOCK not in home.files
     assert STATE not in home.files
     assert _work_folders(project) == []
+
+
+def test_lock_is_released_when_the_update_record_cannot_be_written(stlv, home, project) -> None:
+    home.fail("write", "update/", ConnectionError("network down"))
+
+    with raises(ConnectionError, match="network down"):
+        stlv(*DEPLOY)
+
+    assert home.files == {}
+    assert _work_folders(project) == []
+
+
+@mark.parametrize(
+    "interrupted",
+    [
+        param(("write", LOCK), id="locking"),
+        param(("write", "update/"), id="writing-the-record"),
+        param(("read", STATE), id="reading-the-state"),
+    ],
+)
+def test_ctrl_c_before_pulumi_starts_releases_the_lock(
+    interrupted, stlv, home, pulumi, project
+) -> None:
+    home.files[STATE] = state_json("orders").encode()
+    home.fail(*interrupted, KeyboardInterrupt(), once=True, after=True)
+    pulumi.script = lambda stack: stack.save("emails")
+
+    result = stlv(*DEPLOY)
+
+    assert result.exit_code == 1
+    assert LOCK not in home.files
+    assert resource_names(home.files[STATE]) == ["orders"]
+    assert _work_folders(project) == []
+
+
+@mark.parametrize(
+    ("command", "saved"),
+    [
+        param(DEPLOY, ["emails", "invoices"], id="deploy"),
+        param(STATE_RM, ["emails"], id="state-rm"),
+    ],
+)
+def test_folder_with_the_saved_state_stays_when_only_the_unlock_fails(  # noqa: PLR0913
+    command, saved, stlv, home, pulumi, project
+) -> None:
+    home.files[STATE] = state_json("orders", "emails").encode()
+    home.fail("delete", LOCK, ConnectionError("network down"))
+    pulumi.script = lambda stack: stack.save("emails", "invoices")
+
+    with raises(ConnectionError, match="network down"):
+        stlv(*command)
+
+    assert resource_names(home.files[STATE]) == saved
+    [folder] = _work_folders(project)
+    assert folder.name == json.loads(home.files[LOCK])["update_id"]
+    assert _kept_state(folder) == saved
 
 
 def test_unlock_removes_the_lock_and_marks_its_run_as_failed(stlv, home) -> None:
@@ -594,7 +650,7 @@ def test_half_written_state_is_not_saved_in_the_background(stlv, home, pulumi) -
 def test_failed_background_save_is_tried_again_and_does_not_stop_the_deploy(
     stlv, home, pulumi
 ) -> None:
-    home.fail_next_write("state/", ConnectionError("network down"))
+    home.fail("write", "state/", ConnectionError("network down"), once=True)
 
     def script(stack: FakeStack) -> None:
         stack.save("orders")
