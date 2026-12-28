@@ -6,6 +6,7 @@ from dataclasses import replace
 import pulumi
 import pytest
 
+from stelvio.aws.dns import Route53Dns
 from stelvio.component import ComponentRegistry, check_app_wide_customize
 from stelvio.config import AwsConfig
 from stelvio.context import AppContext, _ContextStore, context
@@ -19,6 +20,13 @@ def set_app_and_env_names(name: str, env: str) -> None:
     ctx = context()
     _ContextStore.clear()
     _ContextStore.set(replace(ctx, name=name, env=env))
+
+
+def set_dns(dns) -> None:
+    """Swap the DNS provider of the current AppContext, the rest unchanged."""
+    ctx = context()
+    _ContextStore.clear()
+    _ContextStore.set(replace(ctx, dns=dns))
 
 
 def create_app_context_with_global_customize(customize: dict) -> None:
@@ -54,6 +62,13 @@ def registered_outputs(monkeypatch) -> dict[pulumi.ComponentResource, dict]:
 def mock_dns():
     """Provide a MockDns instance for tests that need DNS."""
     return MockDns()
+
+
+@pytest.fixture
+def example_com_zone(pulumi_mocks) -> None:
+    """The app's DNS is the Route 53 zone `example.com`, with the ID `Z-EXAMPLE`."""
+    pulumi_mocks.hosted_zones["Z-EXAMPLE"] = "example.com"
+    set_dns(Route53Dns(zone_id="Z-EXAMPLE"))
 
 
 @pytest.fixture

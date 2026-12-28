@@ -253,7 +253,7 @@ Stelvio automatically:
 
 - Creates an ACM certificate in `us-east-1` (required by Cognito)
 - Validates the certificate via DNS
-- Creates a CNAME record pointing to the Cognito CloudFront distribution
+- Creates a DNS record pointing to the Cognito CloudFront distribution
 
 ### Social Login with a Domain
 

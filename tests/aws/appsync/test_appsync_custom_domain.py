@@ -218,3 +218,30 @@ def test_custom_domain_customize_key(
 )
 def test_domain_name_property(kwargs, expected):
     assert make_api(**kwargs).domain_name == expected
+
+
+def test_custom_domain_at_the_zone_root_gets_an_alias_record(
+    pulumi_mocks, project_cwd, example_com_zone, component_registry
+):
+    make_api(domain_name="example.com")
+
+    deploy_all()
+
+    pulumi_mocks.assert_res(
+        "myapi-domain-record",
+        R.ROUTE53_RECORD,
+        {
+            "zoneId": "Z-EXAMPLE",
+            "name": "example.com",
+            "type": "A",
+            "aliases": [
+                {
+                    "name": (
+                        f"{tid(TP + 'myapi-domain')}.appsync-api.{DEFAULT_REGION}.amazonaws.com"
+                    ),
+                    "zoneId": "Z-APPSYNC",
+                    "evaluateTargetHealth": False,
+                }
+            ],
+        },
+    )

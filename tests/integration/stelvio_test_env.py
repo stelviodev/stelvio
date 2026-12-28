@@ -57,6 +57,7 @@ class StelvioTestEnv:
         self._stack: Stack | None = None
         self._workdir: Path | None = None
         self._dev_mode: bool = False
+        self._resource_changes: dict[str, int] = {}
 
     def deploy(
         self,
@@ -109,6 +110,11 @@ class StelvioTestEnv:
     def aws_region(self) -> str:
         return self._aws_region
 
+    @property
+    def resource_changes(self) -> dict[str, int]:
+        """What the last deploy did, by operation: {"create": 9}, {"same": 9} when unchanged."""
+        return self._resource_changes
+
     def export_resources(self) -> list[dict]:
         """Export all resources from the current Pulumi stack state."""
         if self._stack is None:
@@ -160,6 +166,7 @@ class StelvioTestEnv:
             opts=opts,
         )
         result = self._stack.up(on_output=print)
+        self._resource_changes = result.summary.resource_changes or {}
         return {k: v.value for k, v in result.outputs.items()}
 
     def destroy(self) -> None:

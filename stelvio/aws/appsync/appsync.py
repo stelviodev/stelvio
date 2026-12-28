@@ -38,6 +38,7 @@ from stelvio.aws.appsync.data_source import (
 )
 from stelvio.aws.appsync.file_inputs import read_schema_input
 from stelvio.aws.appsync.resolver import AppSyncResolver, AppsyncResolverConfig, PipeFunction
+from stelvio.aws.dns import create_endpoint_record
 from stelvio.aws.dynamo_db import DynamoTable
 from stelvio.aws.function import (
     Function,
@@ -646,7 +647,8 @@ class AppSync(Component[AppSyncResources, AppSyncCustomizationDict], LinkableMix
             opts=self._resource_opts(),
         )
 
-        record = dns.create_record(
+        record = create_endpoint_record(
+            dns,
             resource_name=resource_name(f"{self.name}-domain-record", limit=255),
             **self._customizer(
                 "domain_dns_record",
@@ -659,6 +661,7 @@ class AppSync(Component[AppSyncResources, AppSyncCustomizationDict], LinkableMix
                     "ttl": 1,
                 },
             ),
+            endpoint_zone_id=domain_name.hosted_zone_id,
             opts=self._resource_opts(),
         )
 

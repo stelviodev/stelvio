@@ -20,6 +20,7 @@ from stelvio.aws.cognito.types import (
     UserPoolConfigDict,
     UserPoolCustomizationDict,
 )
+from stelvio.aws.dns import create_endpoint_record
 from stelvio.aws.function import Function
 from stelvio.aws.permission import AwsPermission
 from stelvio.component import Component, link_config_creator, parse_config, resource_name
@@ -276,7 +277,8 @@ class UserPool(
         )
 
         if is_custom:
-            domain_record = context().dns.create_record(
+            domain_record = create_endpoint_record(
+                context().dns,
                 resource_name=context().prefix(f"{self.name}-domain-record"),
                 name=domain,
                 **self._customizer(
@@ -288,6 +290,7 @@ class UserPool(
                         "ttl": 3600,
                     },
                 ),
+                endpoint_zone_id=user_pool_domain.cloudfront_distribution_zone_id,
                 opts=self._resource_opts(),
             )
 

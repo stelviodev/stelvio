@@ -156,3 +156,33 @@ def test_api_domain_dns_records_parented(pulumi_mocks, app_context_with_dns):
         r.acm_domain.resources.validation_record.pulumi_resource.urn,
         r.custom_domain.urn,
     ).apply(check)
+
+
+def test_api_domain_at_the_zone_root_gets_an_alias_record(pulumi_mocks, example_com_zone):
+    domain = ApiDomain("shared-domain", domain_name="example.com")
+
+    @pulumi.runtime.test
+    def deploy():
+        return domain.resources
+
+    deploy()
+
+    pulumi_mocks.assert_res(
+        "shared-domain-dns-record",
+        R.ROUTE53_RECORD,
+        {
+            "zoneId": "Z-EXAMPLE",
+            "name": "example.com",
+            "type": "A",
+            "aliases": [
+                {
+                    "name": (
+                        f"d-{tid(TP + 'shared-domain-domain')}"
+                        f".execute-api.{DEFAULT_REGION}.amazonaws.com"
+                    ),
+                    "zoneId": "Z-HTTP-API",
+                    "evaluateTargetHealth": False,
+                }
+            ],
+        },
+    )

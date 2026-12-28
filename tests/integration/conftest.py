@@ -146,6 +146,43 @@ def dns_zone_id():
     return zone_id
 
 
+@pytest.fixture
+def root_zone(dns_domain, dns_zone_id):
+    """A throwaway zone delegated from the test domain: (its name, its zone ID).
+
+    For tests that put a domain at a zone's root: the test domain's own root holds a
+    placeholder A record that the Cognito test needs. Free when deleted within 12 hours.
+
+    Name it before `stelvio_env` in the test's arguments, so the stack's records are gone
+    before the zone is deleted.
+    """
+    route53 = _boto3_session().client("route53")
+    # cleanup_aws.py recognises a leftover by this name.
+    name = f"stlv-{os.urandom(3).hex()}-test-apex.{dns_domain}"
+    zone = route53.create_hosted_zone(Name=name, CallerReference=name)
+    zone_id = zone["HostedZone"]["Id"].removeprefix("/hostedzone/")
+
+    def change_delegation(action: str) -> None:
+        delegation = {
+            "Name": name,
+            "Type": "NS",
+            "TTL": 60,
+            "ResourceRecords": [{"Value": ns} for ns in zone["DelegationSet"]["NameServers"]],
+        }
+        route53.change_resource_record_sets(
+            HostedZoneId=dns_zone_id,
+            ChangeBatch={"Changes": [{"Action": action, "ResourceRecordSet": delegation}]},
+        )
+
+    try:
+        change_delegation("CREATE")
+        yield name, zone_id
+    finally:
+        change_delegation("DELETE")
+    # Not in a finally: a zone whose delegation may still be there stays, for cleanup.py --names.
+    route53.delete_hosted_zone(Id=zone_id)
+
+
 # ACM can take ~1 minute to expose the DNS validation CNAME.
 _ACM_VALIDATION_RECORD_ATTEMPTS = 30
 _ACM_VALIDATION_RECORD_INTERVAL = 2

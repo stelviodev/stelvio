@@ -9,6 +9,7 @@ from pulumi import Output
 from stelvio import context
 from stelvio.aws.acm import AcmValidatedDomain
 from stelvio.aws.api_gateway.validators import validate_domain_name
+from stelvio.aws.dns import create_endpoint_record
 from stelvio.component import Component
 from stelvio.dns import Dns, DnsProviderNotConfiguredError, Record
 from stelvio.provider import ProviderStore, aws_dns_suffix
@@ -161,7 +162,7 @@ class ApiDomain(Component[ApiDomainResources, ApiDomainCustomizationDict]):
             opts=domain_opts,
         )
 
-        # 3. Point DNS at the API Gateway regional domain (CNAME).
+        # 3. Point DNS at the API Gateway regional domain.
         dns_record = self._create_dns_record(dns, custom_domain)
 
         return ApiDomainResources(
@@ -176,10 +177,9 @@ class ApiDomain(Component[ApiDomainResources, ApiDomainCustomizationDict]):
         custom_domain: pulumi_aws.apigatewayv2.DomainName,
     ) -> Record:
         resource_name = context().prefix(f"{self.name}-dns-record")
-        target = custom_domain.domain_name_configuration.apply(
-            lambda cfg: cfg["target_domain_name"]
-        )
-        return dns.create_record(
+        endpoint = custom_domain.domain_name_configuration
+        return create_endpoint_record(
+            dns,
             resource_name=resource_name,
             name=self._domain_name,
             **self._customizer(
@@ -187,9 +187,10 @@ class ApiDomain(Component[ApiDomainResources, ApiDomainCustomizationDict]):
                 {},
                 {
                     "record_type": "CNAME",
-                    "value": target,
+                    "value": endpoint.apply(lambda cfg: cfg["target_domain_name"]),
                     "ttl": 300,
                 },
             ),
+            endpoint_zone_id=endpoint.apply(lambda cfg: cfg["hosted_zone_id"]),
             opts=self._resource_opts(),
         )
