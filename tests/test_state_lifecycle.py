@@ -4,6 +4,7 @@ work folder. The real commands run on an in-memory home and a fake Pulumi stack.
 The storage keys are written out here on purpose: an older CLI reads the same bucket."""
 
 import json
+import signal
 import sys
 import time
 from collections.abc import Callable
@@ -969,6 +970,174 @@ def test_slow_background_save_never_replaces_the_last_one(stlv, home, pulumi) ->
     home.wait_until(lambda: ["orders"] in _uploaded_states(home))
 
     assert resource_names(home.files[STATE]) == ["orders", "emails"]
+
+
+# --- Ctrl-C while Pulumi runs ---
+
+
+def _ctrl_c() -> None:
+    signal.raise_signal(signal.SIGINT)
+
+
+@mark.parametrize("command", [DEPLOY, DEV, REFRESH, DESTROY], ids=lambda c: c[0])
+def test_first_ctrl_c_waits_for_pulumi_then_saves_and_unlocks(
+    command, stlv, home, pulumi, project
+) -> None:
+    home.files[STATE] = state_json("orders").encode()
+
+    def script(stack: FakeStack) -> None:
+        _ctrl_c()
+        stack.save("orders", "emails")  # the resource in progress finishes
+        raise _pulumi_fails("update canceled")
+
+    pulumi.script = script
+
+    result = stlv(*command)
+
+    assert result.exit_code == 1
+    assert (
+        "Stopping: waiting for the resources in progress, then saving the state. "
+        "Press Ctrl+C again to quit at once."
+    ) in result.output.splitlines()
+    assert resource_names(home.files[STATE]) == ["orders", "emails"]
+    assert LOCK not in home.files
+    assert _work_folders(project) == []
+
+
+def test_state_is_still_saved_in_the_background_after_the_first_ctrl_c(stlv, home, pulumi) -> None:
+    def script(stack: FakeStack) -> None:
+        _ctrl_c()
+        stack.save("orders")
+        stack.finish("orders")
+        home.wait_until(lambda: _uploaded_states(home) == [["orders"]])
+
+    pulumi.script = script
+
+    assert stlv(*DEPLOY).exit_code == 0
+
+
+def test_first_ctrl_c_leaves_machine_output_parseable(stlv, pulumi) -> None:
+    def script(_stack: FakeStack) -> None:
+        _ctrl_c()
+        raise _pulumi_fails("update canceled")
+
+    pulumi.script = script
+
+    assert json.loads(stlv(*DEPLOY, "--json").stdout)["status"] == "failed"
+
+
+def test_dev_does_not_start_its_server_after_a_ctrl_c_that_pulumi_missed(
+    stlv, home, pulumi, project
+) -> None:
+    def script(stack: FakeStack) -> None:
+        stack.save("orders")
+        _ctrl_c()
+
+    pulumi.script = script
+
+    result = stlv(*DEV)
+
+    assert result.exit_code == 1
+    import_cli_commands_module().run_bridge_server.assert_not_called()
+    assert resource_names(home.files[STATE]) == ["orders"]
+    assert LOCK not in home.files
+    assert _work_folders(project) == []
+
+
+@mark.parametrize("command", [DEPLOY, DEV, REFRESH, DESTROY], ids=lambda c: c[0])
+def test_second_ctrl_c_quits_and_keeps_the_state_and_the_lock(
+    command, stlv, home, pulumi, project
+) -> None:
+    home.files[STATE] = state_json("orders").encode()
+
+    def script(stack: FakeStack) -> None:
+        stack.save("orders", "emails")
+        _ctrl_c()
+        _ctrl_c()
+
+    pulumi.script = script
+
+    result = stlv(*command)
+
+    assert result.exit_code == 1
+    assert resource_names(home.files[STATE]) == ["orders"]
+    [folder] = _work_folders(project)
+    assert _kept_state(folder) == ["orders", "emails"]
+    assert json.loads(home.files[LOCK])["update_id"] == folder.name
+    assert result.output.splitlines()[-3:] == [
+        f"✗ '{command[0]}' was stopped before the state of 'dev' was saved to S3",
+        f"  It is kept in .stelvio/{folder.name}, and 'dev' stays locked.",
+        f"  Next, on this machine: stlv unlock dev && stlv {command[0]} dev",
+    ]
+
+
+def test_second_ctrl_c_does_not_wait_for_a_background_save(stlv, home, pulumi) -> None:
+    def script(stack: FakeStack) -> None:
+        stack.save("orders")
+        home.slow_down_next_write(1)
+        stack.finish("orders")
+        _let_the_background_save_run()
+        _ctrl_c()
+        _ctrl_c()
+
+    pulumi.script = script
+
+    stlv(*DEPLOY)
+
+    assert _uploaded_states(home) == []
+
+
+def test_ctrl_c_during_the_last_save_quits_and_keeps_the_state(
+    stlv, home, pulumi, project
+) -> None:
+    home.just_before("write", STATE, _ctrl_c)
+    pulumi.script = lambda stack: stack.save("orders")
+
+    result = stlv(*DEPLOY)
+
+    assert result.exit_code == 1
+    assert STATE not in home.files
+    assert LOCK in home.files
+    [folder] = _work_folders(project)
+    assert _kept_state(folder) == ["orders"]
+
+
+@mark.parametrize("presses", [0, 1, 2])
+def test_ctrl_c_works_as_before_once_the_run_is_over(presses, stlv, pulumi) -> None:
+    before = signal.getsignal(signal.SIGINT)
+
+    def script(_stack: FakeStack) -> None:
+        for _ in range(presses):
+            _ctrl_c()
+
+    pulumi.script = script
+
+    stlv(*DEPLOY)
+
+    assert signal.getsignal(signal.SIGINT) is before
+
+
+@mark.parametrize("ends_with", ["second-ctrl-c", "failed-last-save"])
+def test_run_that_keeps_its_state_gives_the_terminal_its_cursor_back(
+    ends_with, stlv, home, pulumi, monkeypatch
+) -> None:
+    monkeypatch.setenv("FORCE_COLOR", "1")  # the live display draws only on a terminal
+    if ends_with == "failed-last-save":
+        home.fail("write", "state/", ConnectionError("network down"))
+
+    def script(stack: FakeStack) -> None:
+        if ends_with == "second-ctrl-c":
+            _ctrl_c()
+            _ctrl_c()
+        stack.summarize()
+
+    pulumi.script = script
+
+    output = stlv(*DEPLOY).output
+
+    hide, show = "\x1b[?25l", "\x1b[?25h"
+    assert hide in output
+    assert output.rfind(show) > output.rfind(hide)
 
 
 # --- What the first run in an account or environment sets up ---

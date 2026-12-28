@@ -17,6 +17,7 @@ from pulumi.automation.events import (
     ResOutputsEvent,
     StepEventMetadata,
     StepEventStateMetadata,
+    SummaryEvent,
 )
 
 _TYPE = "aws:sqs/queue:Queue"
@@ -210,6 +211,13 @@ class FakeStack:
         )
         event = ResOutputsEvent(metadata=metadata)
         self._on_event(EngineEvent(next(self._sequence), 1000, res_outputs_event=event))
+
+    def summarize(self) -> None:
+        """Send the event that ends an operation."""
+        summary = SummaryEvent(
+            maybe_corrupt=False, duration_seconds=1, resource_changes={}, policy_packs={}
+        )
+        self._on_event(EngineEvent(next(self._sequence), 1000, summary_event=summary))
 
     def _run(self, on_event: Callable[[EngineEvent], None]) -> None:
         self._on_event = on_event

@@ -341,6 +341,8 @@ def run_dev(env: str, show_unchanged: bool = False) -> None:
 
         grouped = group_outputs(run.load_state(), run.stack.outputs())
         display_handler.show_completion(output_lines=format_outputs(grouped))
+    if run.interrupted:
+        raise KeyboardInterrupt  # Pulumi had already finished, but the user wants out
     # TODO: Here lock is released but maybe we could  find a way to keep lock until dev mode is
     #       finished.
 

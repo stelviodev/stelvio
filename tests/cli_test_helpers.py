@@ -97,6 +97,7 @@ class FakeCommandRun:
     ) -> None:
         self.app_name = app_name
         self.has_deployed = has_deployed
+        self.interrupted = False
         self.stack = FakeStack(outputs)
         self._state = state
 

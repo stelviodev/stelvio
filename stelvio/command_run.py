@@ -45,6 +45,7 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import socket
 import sys
 import tempfile
@@ -57,6 +58,7 @@ from typing import TYPE_CHECKING, Self
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from types import FrameType
 
     from stelvio.rich_deployment_handler import RichDeploymentHandler
 
@@ -444,6 +446,9 @@ class CommandRun:
         # From when Pulumi starts until the last save works. The folder and the lock stay while
         # it is true.
         self._unsaved = False
+        self._ctrl_c_count = 0
+        self._previous_ctrl_c_handler: Callable | int | None = None
+        self._display: RichDeploymentHandler | None = None
 
     def __enter__(self) -> Self:
         # 1. Load app, 2. Create home, 3. Init storage
@@ -476,10 +481,18 @@ class CommandRun:
 
     def __exit__(self, exc_type: object, exc_val: BaseException | None, exc_tb: object) -> bool:
         if self._unsaved:
+            if self._display:
+                self._display.stop_display()
             if isinstance(exc_val, StateNotSavedError):
                 return False
+            command = _typed_command(self._lock_as)
+            if isinstance(exc_val, KeyboardInterrupt):
+                raise self._not_saved(
+                    f"'{command}' was stopped before the state of '{self.env}' was saved to S3",
+                    interrupted=True,
+                ) from exc_val
             raise self._not_saved(
-                f"'{_typed_command(self._lock_as)}' stopped before the state of '{self.env}' "
+                f"'{command}' stopped before the state of '{self.env}' "
                 f"was saved to S3: {type(exc_val).__name__}: {exc_val}"
             ) from exc_val
         self._clean_up()
@@ -504,6 +517,11 @@ class CommandRun:
     def has_deployed(self) -> bool:
         """True if state existed on S3 when pulled."""
         return self._had_state
+
+    @property
+    def interrupted(self) -> bool:
+        """True if Ctrl-C was pressed while Pulumi ran."""
+        return self._ctrl_c_count > 0
 
     def load_state(self) -> dict | None:
         """Load and return state data. Returns None if no state file."""
@@ -535,7 +553,11 @@ class CommandRun:
         self._unsaved = False
 
     def _not_saved(
-        self, reason: str, operation_error: Exception | None = None
+        self,
+        reason: str,
+        operation_error: Exception | None = None,
+        *,
+        interrupted: bool = False,
     ) -> StateNotSavedError:
         return StateNotSavedError(
             reason,
@@ -543,6 +565,7 @@ class CommandRun:
             env=self.env,
             folder=_relative(self._workdir),
             operation_error=str(operation_error) if operation_error else None,
+            interrupted=interrupted,
         )
 
     def create_state_snapshot(self) -> None:
@@ -562,11 +585,13 @@ class CommandRun:
         `interval` seconds if no events. Uses hash-based change detection to skip
         redundant pushes. This prevents data loss during long deploys.
 
-        Called right before Pulumi starts, so from here on the state counts as unsaved.
+        Called right before Pulumi starts, so from here on the state counts as unsaved, and the
+        first Ctrl-C no longer ends the run.
         """
         if self._push_thread is not None:
             return  # Already running
 
+        self._previous_ctrl_c_handler = signal.signal(signal.SIGINT, self._on_ctrl_c)
         self._unsaved = True
 
         self._push_stop = threading.Event()
@@ -581,16 +606,35 @@ class CommandRun:
         if self._push_trigger:
             self._push_trigger.set()
 
+    def _on_ctrl_c(self, _signum: int, _frame: "FrameType | None") -> None:
+        """The first Ctrl-C lets the run save its state, the second ends it.
+
+        It isn't passed on to Pulumi: in a terminal Pulumi gets it too, and stops hard when it
+        counts two."""
+        self._ctrl_c_count += 1
+        if self._ctrl_c_count > 1:
+            raise KeyboardInterrupt
+        # stderr: stdout may be JSON.
+        sys.stderr.write(
+            "Stopping: waiting for the resources in progress, then saving the state. "
+            "Press Ctrl+C again to quit at once.\n"
+        )
+        sys.stderr.flush()
+
     def stop_partial_push(self) -> None:
         """Stop the partial push thread, and wait for a push in progress: it holds older state
-        and must not land after the final one."""
+        and must not land after the final one. From here on one Ctrl-C ends the run."""
         if self._push_stop:
             self._push_stop.set()
         if self._push_trigger:
             self._push_trigger.set()  # Wake thread so it can see stop signal
-        if self._push_thread:
-            self._push_thread.join()
+        try:
+            # After a second Ctrl-C no final push follows.
+            if self._push_thread and self._ctrl_c_count <= 1:
+                self._push_thread.join()
+        finally:
             self._push_thread = None
+            signal.signal(signal.SIGINT, self._previous_ctrl_c_handler)
 
     def _partial_push_loop(self, interval: float) -> None:
         """Push state when triggered or after interval timeout."""
@@ -652,6 +696,7 @@ class CommandRun:
         Forwards events to the display handler for UI updates. If partial push
         is active, also triggers push when resources complete.
         """
+        self._display = display
 
         def handler(event: EngineEvent) -> None:
             if display:
