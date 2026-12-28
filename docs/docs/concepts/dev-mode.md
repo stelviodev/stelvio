@@ -89,7 +89,7 @@ Your local handler keeps running after that. A queue, stream, topic, bucket or `
 
 ### One handler at a time
 
-`stlv dev` runs one handler at a time, and other requests wait for it. A request that waited longer than its limit above is skipped, with a line in the terminal. If it came from a queue, a stream, a topic, a bucket or `Cron`, AWS sends it again.
+`stlv dev` runs one handler at a time, and other requests wait for it. A request that waited longer than its limit above is skipped, with a line in the terminal. For AWS that is a failed try, so [Errors and retries](#errors-and-retries) says what comes next. If a queue has a dead-letter queue, a message that is skipped each time ends up there, and your handler never sees it.
 
 ### Request/Response Size Limits
 
