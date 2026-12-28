@@ -758,6 +758,20 @@ def test_unlock_of_a_run_that_stopped_before_it_read_the_state(stlv, home, proje
     assert home.files[STATE] == state_json("orders").encode()
 
 
+def test_unlock_works_after_the_network_dropped_while_locking(stlv, home) -> None:
+    """The lock landed, its answer was lost, and the check whether it landed failed too."""
+    home.fail("write", LOCK, ConnectionError("answer lost"), once=True, after=True)
+    home.fail("read", LOCK, ConnectionError("network down"), once=True)
+    with raises(ConnectionError):
+        stlv(*DEPLOY)
+    assert LOCK in home.files
+
+    result = stlv("unlock", "dev")
+
+    assert result.exit_code == 0, result.output
+    assert LOCK not in home.files
+
+
 def test_unlock_stops_at_a_folder_copied_without_its_hidden_files_unless_forced(
     stlv, home, pulumi, project
 ) -> None:

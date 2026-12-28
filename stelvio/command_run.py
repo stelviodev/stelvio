@@ -449,6 +449,8 @@ class CommandRun:
         self._state_only = state_only
         self._check_names = check_names
         self._locked = False
+        # A lock of ours may be in storage. The folder stays with it: `stlv unlock` needs it here.
+        self._maybe_locked = False
         self._home: Home | None = None
         self._app_name: str | None = None
         self._workdir: Path | None = None
@@ -521,7 +523,7 @@ class CommandRun:
         """Unlock, then delete the work folder. When the unlock fails the folder stays, so that
         `stlv unlock` finds it."""
         self._unlock()
-        if not os.environ.get("STLV_NO_CLEANUP"):
+        if not self._maybe_locked and not os.environ.get("STLV_NO_CLEANUP"):
             shutil.rmtree(self._workdir)
 
     @property
@@ -749,8 +751,11 @@ class CommandRun:
         try:
             holder = self._write_lock(key, lock_path)
         except BaseException:
-            # The write may have reached storage before it failed or Ctrl-C came.
+            # The write may have reached storage before it failed or Ctrl-C came. This check can
+            # fail too.
+            self._maybe_locked = True
             written = self._read_lock()
+            self._maybe_locked = False
             self._locked = written is not None and written["update_id"] == self._update_id
             raise
         if holder:
