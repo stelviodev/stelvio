@@ -144,7 +144,7 @@ orders_queue = Queue("orders")
 orders_queue.subscribe("processor", "functions/orders.process", memory=512, timeout=60)
 ```
 
-Keep the queue's `visibility_timeout` at least as long as the function's `timeout`. AWS refuses a new subscription otherwise. It doesn't check when you raise the `timeout` of a deployed one: the deploy passes, and a message can be processed twice. AWS recommends a `visibility_timeout` of [six times](https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-configure.html) the `timeout`.
+Keep the queue's `visibility_timeout` at least as long as the function's `timeout`. AWS refuses to create or change a subscription otherwise. It doesn't check when you only raise the `timeout` of a deployed one: the deploy passes, and a message can be processed twice. AWS recommends a `visibility_timeout` of [six times](https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-configure.html) the `timeout`.
 
 ### Batch Size
 

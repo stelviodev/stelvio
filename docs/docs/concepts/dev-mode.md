@@ -92,7 +92,7 @@ Your local handler keeps running after that. A queue, stream, topic, bucket or `
 
 ### Signal handlers
 
-A signal handler that your handler file sets while it loads, such as one for SIGTERM or an alarm, has no effect in `stlv dev`. It works on Lambda.
+A signal handler that your handler file sets while it loads, such as one for SIGTERM or an alarm, has no effect in `stlv dev`. On Lambda it is set as usual.
 
 ### Request/Response Size Limits
 
