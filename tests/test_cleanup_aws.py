@@ -20,8 +20,10 @@ from tests.integration.cleanup_aws import (
     _parse_route53_record_key,
     _route53_record_key,
     _scan_route53_records,
+    _scan_route53_zones,
     _service_from_arn,
     deduplicate,
+    delete_resources,
     discover_by_tags,
 )
 
@@ -218,16 +220,31 @@ class _FakePaginator:
 
 
 class _FakeRoute53Client:
-    def __init__(self, pages: list[dict]) -> None:
-        self._paginator = _FakePaginator(pages)
+    def __init__(self, pages: list[dict], zones: list[dict] | None = None) -> None:
+        self._paginators = {
+            "list_resource_record_sets": _FakePaginator(pages),
+            "list_hosted_zones": _FakePaginator([{"HostedZones": zones or []}]),
+        }
         self.deletions: list[dict] = []
+        self.calls: list[tuple] = []
 
     def get_paginator(self, name: str) -> _FakePaginator:
-        assert name == "list_resource_record_sets"
-        return self._paginator
+        return self._paginators[name]
 
     def change_resource_record_sets(self, HostedZoneId: str, ChangeBatch: dict) -> None:  # noqa: N803
         self.deletions.append({"HostedZoneId": HostedZoneId, "ChangeBatch": ChangeBatch})
+        self.calls += [
+            (
+                c["Action"],
+                HostedZoneId,
+                c["ResourceRecordSet"]["Name"],
+                c["ResourceRecordSet"]["Type"],
+            )
+            for c in ChangeBatch["Changes"]
+        ]
+
+    def delete_hosted_zone(self, Id: str) -> None:  # noqa: N803
+        self.calls.append(("DELETE ZONE", Id))
 
 
 class _FakeCloudFrontWaiter:
@@ -446,6 +463,7 @@ def test_scan_route53_records_filters_to_test_names(monkeypatch):
                     "TTL": 60,
                     "ResourceRecords": [{"Value": "2.2.2.2"}],
                 },
+                {"Name": "stlv-87b3f6-test-apex.example.com.", "Type": "NS"},
             ]
         }
     ]
@@ -455,10 +473,96 @@ def test_scan_route53_records_filters_to_test_names(monkeypatch):
     results: list[DiscoveredResource] = []
     _scan_route53_records(session, results)
 
-    assert len(results) == 2
     assert all(r.service == "route53" for r in results)
-    assert results[0].arn == "ZTEST::A::stlv-87b3f6-test-api.example.com.::-"
-    assert results[1].arn == "ZTEST::CNAME::_hash.stlv-87b3f6-test-api.example.com.::-"
+    assert [r.arn for r in results] == [
+        "ZTEST::A::stlv-87b3f6-test-api.example.com.::-",
+        "ZTEST::CNAME::_hash.stlv-87b3f6-test-api.example.com.::-",
+        "ZTEST::NS::stlv-87b3f6-test-apex.example.com.::-",
+    ]
+
+
+_LEFTOVER_ZONE = DiscoveredResource(
+    service="route53-zone",
+    arn="arn:aws:route53:::hostedzone/ZLEFT",
+    name="stlv-87b3f6-test-apex.example.com.",
+    region="global",
+)
+
+
+def test_scan_route53_zones_finds_only_throwaway_zones(monkeypatch):
+    monkeypatch.setenv("STLV_TEST_DNS_ZONE_ID", "ZTEST")
+    zones = [
+        {"Name": "example.com.", "Id": "/hostedzone/ZTEST"},
+        {"Name": "stlv-87b3f6-test-apex.example.com.", "Id": "/hostedzone/ZLEFT"},
+        {"Name": "prod.example.com.", "Id": "/hostedzone/ZPROD"},
+    ]
+
+    results: list[DiscoveredResource] = []
+    _scan_route53_zones(_FakeSession(route53_client=_FakeRoute53Client([], zones)), results)
+
+    assert results == [_LEFTOVER_ZONE]
+
+
+def test_scan_route53_zones_keeps_zones_whose_delegation_it_cannot_find(monkeypatch):
+    monkeypatch.delenv("STLV_TEST_DNS_ZONE_ID", raising=False)
+    zones = [{"Name": "stlv-87b3f6-test-apex.example.com.", "Id": "/hostedzone/ZLEFT"}]
+
+    results: list[DiscoveredResource] = []
+    _scan_route53_zones(_FakeSession(route53_client=_FakeRoute53Client([], zones)), results)
+
+    assert results == []
+
+
+def test_delete_resources_removes_delegation_then_zone_records_then_zone(monkeypatch):
+    # One listing serves both zones here: each deletion picks its own records from it.
+    pages = [
+        {
+            "ResourceRecordSets": [
+                {"Name": "stlv-87b3f6-test-apex.example.com.", "Type": "A"},
+                {"Name": "stlv-87b3f6-test-apex.example.com.", "Type": "NS"},
+                {"Name": "stlv-87b3f6-test-apex.example.com.", "Type": "SOA"},
+                {"Name": "_hash.stlv-87b3f6-test-apex.example.com.", "Type": "CNAME"},
+            ]
+        }
+    ]
+    client = _FakeRoute53Client(pages)
+    monkeypatch.setattr(
+        "tests.integration.cleanup_aws._create_session",
+        lambda _profile, _region: _FakeSession(route53_client=client),
+    )
+    delegation = DiscoveredResource(
+        service="route53",
+        arn="ZTEST::NS::stlv-87b3f6-test-apex.example.com.::-",
+        name="stlv-87b3f6-test-apex.example.com.",
+        region="global",
+    )
+
+    assert delete_resources(None, [_LEFTOVER_ZONE, delegation]) == (2, 0)
+
+    assert client.calls == [
+        ("DELETE", "ZTEST", "stlv-87b3f6-test-apex.example.com.", "NS"),
+        ("DELETE", "ZLEFT", "stlv-87b3f6-test-apex.example.com.", "A"),
+        ("DELETE", "ZLEFT", "_hash.stlv-87b3f6-test-apex.example.com.", "CNAME"),
+        ("DELETE ZONE", "ZLEFT"),
+    ]
+
+
+def test_delete_resource_deletes_a_zone_that_holds_no_records_of_its_own():
+    pages = [
+        {
+            "ResourceRecordSets": [
+                {"Name": "stlv-87b3f6-test-apex.example.com.", "Type": "NS"},
+                {"Name": "stlv-87b3f6-test-apex.example.com.", "Type": "SOA"},
+            ]
+        }
+    ]
+    client = _FakeRoute53Client(pages)
+
+    _delete_resource(_FakeSession(route53_client=client), _LEFTOVER_ZONE)
+
+    # Route 53 refuses an empty change batch.
+    assert client.deletions == []
+    assert client.calls == [("DELETE ZONE", "ZLEFT")]
 
 
 def test_delete_route53_record_matches_set_identifier():

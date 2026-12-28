@@ -33,7 +33,9 @@ _DELETION_PHASES = [
     ("API Gateway REST APIs", ["apigateway"]),
     ("IAM roles and policies", ["iam-role", "iam-policy"]),
     ("ACM certificates and SES", ["acm", "ses-identity", "ses-config-set"]),
+    # Records before zones: a delegation that outlives its zone can be taken over
     ("Route53 records", ["route53"]),
+    ("Route53 zones", ["route53-zone"]),
 ]
 
 
@@ -198,9 +200,10 @@ def discover_by_name(profile: str | None, regions: list[str]) -> list[Discovered
     cf_session = _create_session(profile, regions[0])
     _scan_cloudfront_distributions(cf_session, results)
 
-    # Route53 — scan test zone if configured (zone is global)
+    # Route53 — scan test zone and throwaway zones if configured (zones are global)
     r53_session = _create_session(profile, regions[0])
     _scan_route53_records(r53_session, results)
+    _scan_route53_zones(r53_session, results)
 
     return results
 
@@ -424,8 +427,7 @@ def _scan_route53_records(session: boto3.Session, results: list[DiscoveredResour
     paginator = client.get_paginator("list_resource_record_sets")
     for page in paginator.paginate(HostedZoneId=zone_id):
         for rrs in page["ResourceRecordSets"]:
-            if rrs["Type"] in ("NS", "SOA"):
-                continue
+            # Also keeps the zone's own NS and SOA out: their name is the test domain.
             if not _is_test_route53_record_name(rrs["Name"]):
                 continue
             arn = _route53_record_key(
@@ -447,6 +449,29 @@ def _scan_route53_records(session: boto3.Session, results: list[DiscoveredResour
                     region="global",
                 )
             )
+
+
+def _scan_route53_zones(session: boto3.Session, results: list[DiscoveredResource]) -> None:
+    """Find throwaway zones the root domain test left behind.
+
+    Only runs if STLV_TEST_DNS_ZONE_ID is set: without it the zone's delegation in the test
+    zone is not found, and would stay behind pointing at a deleted zone.
+    """
+    if not os.environ.get("STLV_TEST_DNS_ZONE_ID"):
+        return
+
+    paginator = session.client("route53").get_paginator("list_hosted_zones")
+    for page in paginator.paginate():
+        results.extend(
+            DiscoveredResource(
+                service="route53-zone",
+                arn=f"arn:aws:route53:::{zone['Id'].removeprefix('/')}",
+                name=zone["Name"],
+                region="global",
+            )
+            for zone in page["HostedZones"]
+            if _matches_name(zone["Name"])
+        )
 
 
 def _is_test_route53_record_name(record_name: str) -> bool:
@@ -590,6 +615,7 @@ def _delete_resource(session: boto3.Session, resource: DiscoveredResource) -> No
         "ses-config-set": _delete_ses_config_set,
         "cloudfront": _delete_cloudfront_distribution,
         "route53": _delete_route53_record,
+        "route53-zone": _delete_route53_zone,
     }
     handler = handlers.get(resource.service)
     if handler is None:
@@ -776,3 +802,19 @@ def _delete_route53_record(session: boto3.Session, r: DiscoveredResource) -> Non
         },
         "ChangeResourceRecordSets",
     )
+
+
+def _delete_route53_zone(session: boto3.Session, r: DiscoveredResource) -> None:
+    client = session.client("route53")
+    zone_id = r.arn.rsplit("/", 1)[-1]
+    # Route 53 deletes a zone only once it holds nothing but its own NS and SOA.
+    paginator = client.get_paginator("list_resource_record_sets")
+    changes = [
+        {"Action": "DELETE", "ResourceRecordSet": rrs}
+        for page in paginator.paginate(HostedZoneId=zone_id)
+        for rrs in page["ResourceRecordSets"]
+        if rrs["Type"] not in ("NS", "SOA")
+    ]
+    if changes:
+        client.change_resource_record_sets(HostedZoneId=zone_id, ChangeBatch={"Changes": changes})
+    client.delete_hosted_zone(Id=zone_id)

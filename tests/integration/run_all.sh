@@ -8,7 +8,7 @@
 #   integration_vpc   —  11 tests /  4 workers (account VPC quota is 10,
 #                       including the default VPC)
 #   integration_cf    —  14 tests /  7 workers
-#   integration_dns   —  10 tests /  3 workers
+#   integration_dns   —  11 tests /  3 workers
 #
 # Usage:
 #   STLV_TEST_AWS_PROFILE=<profile> ./tests/integration/run_all.sh

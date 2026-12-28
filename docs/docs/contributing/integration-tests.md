@@ -99,7 +99,7 @@ like `Resources.results`, so the component name in your test has to match.
 | Standard | `integration` | `--integration` | AWS profile |
 | VPC | `integration_vpc` | `--integration-vpc` | AWS profile (4 workers max; account VPC quota is 10 including the default VPC) |
 | CloudFront | `integration_cf` | `--integration-cf` | AWS profile |
-| DNS | `integration_dns` | `--integration-dns` | + `STLV_TEST_DNS_DOMAIN`, `STLV_TEST_DNS_ZONE_ID` (optional `STLV_TEST_ACM_CERTIFICATE_ARN` for a pre-issued `*.domain` cert). One `*.domain` cert plus its validation record stay in the account for reuse (`stelvio:env=test` only, no `stelvio:app`, so cleanup skips them). |
+| DNS | `integration_dns` | `--integration-dns` | + `STLV_TEST_DNS_DOMAIN`, `STLV_TEST_DNS_ZONE_ID` (optional `STLV_TEST_ACM_CERTIFICATE_ARN` for a pre-issued `*.domain` cert). One `*.domain` cert plus its validation record stay in the account for reuse (`stelvio:env=test` only, no `stelvio:app`, so cleanup skips them). The root domain test makes a throwaway zone under the domain and deletes it, so the profile also needs `route53:CreateHostedZone` and `route53:DeleteHostedZone`. |
 
 CloudFront distributions take 3–5 minutes to delete, so they get their own tier; their property
 tests skip edge propagation with `customize=NO_WAIT_DEPLOY`. DNS tests skip themselves when the
