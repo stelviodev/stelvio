@@ -1,0 +1,498 @@
+"""What a `stlv` command leaves behind: the state, the lock, the records in storage and the
+work folder. The real commands run on an in-memory home and a fake Pulumi stack.
+
+The storage keys are written out here on purpose: an older CLI reads the same bucket."""
+
+import json
+import sys
+import time
+from collections.abc import Callable
+from pathlib import Path
+from unittest.mock import Mock
+
+from click.testing import CliRunner, Result
+from pulumi.automation import CommandError
+from pulumi.automation._cmd import CommandResult
+from pytest import fixture, mark, param, raises
+
+from stelvio.app import StelvioApp
+from stelvio.context import _ContextStore
+from stelvio.project import get_project_root
+from tests.cli_test_helpers import import_cli_commands_module, import_cli_module
+from tests.state_fakes import FakeHome, FakePulumi, FakeStack, keys, resource_names, state_json
+
+STATE = "state/shop/dev.json"
+LOCK = "lock/shop/dev.json"
+
+DEPLOY = ("deploy", "dev", "--yes")
+DEV = ("dev", "dev", "--yes")
+REFRESH = ("refresh", "dev")
+DESTROY = ("destroy", "dev", "--yes")
+STATE_RM = ("state", "rm", "orders", "--env", "dev")
+STATE_REPAIR = ("state", "repair", "--env", "dev")
+
+APP = """
+from stelvio.app import StelvioApp
+from stelvio.config import AwsConfig, StelvioAppConfig
+
+app = StelvioApp("shop")
+
+@app.config
+def configuration(env):
+    return StelvioAppConfig(aws=AwsConfig(region="us-east-1"))
+
+@app.run
+def run():
+    pass
+"""
+
+type Stlv = Callable[..., Result]
+
+
+def _forget_app() -> None:
+    """What the end of a `stlv` process clears."""
+    get_project_root.cache_clear()
+    sys.modules.pop("stlv_app", None)
+    StelvioApp._StelvioApp__instance = None
+    _ContextStore.clear()
+
+
+@fixture
+def home() -> FakeHome:
+    return FakeHome()
+
+
+@fixture
+def pulumi() -> FakePulumi:
+    return FakePulumi()
+
+
+@fixture
+def project(tmp_path, monkeypatch):
+    (tmp_path / "stlv_app.py").write_text(APP)
+    (tmp_path / ".stelvio").mkdir()
+    (tmp_path / ".stelvio" / "userenv").write_text("dev")
+    monkeypatch.chdir(tmp_path)
+    for name in ("STLV_NO_CLEANUP", "STLV_RUN_ID", "STLV_DEBUG"):
+        monkeypatch.delenv(name, raising=False)
+    yield tmp_path
+    _forget_app()
+
+
+@fixture
+def stlv(project, home, pulumi, monkeypatch) -> Stlv:
+    """Run the CLI as a user does. A crash, or a failed assert in a script, fails the test."""
+    cli = import_cli_module()
+    monkeypatch.setattr(cli, "ensure_pulumi", Mock())
+    monkeypatch.setattr(import_cli_commands_module(), "run_bridge_server", Mock())
+    monkeypatch.setattr("stelvio.command_run.AwsHome", lambda *_: home)
+    monkeypatch.setattr("stelvio.command_run.PulumiCommand", Mock())
+    monkeypatch.setattr(
+        "stelvio.command_run.create_or_select_stack", pulumi.create_or_select_stack
+    )
+
+    def run(*args: str) -> Result:
+        _forget_app()
+        return CliRunner().invoke(cli.cli, args, input="y\n", catch_exceptions=False)
+
+    return run
+
+
+def _work_folders(project: Path) -> list[Path]:
+    # The dependency caches live in `.stelvio` too, and stay.
+    return [path for path in (project / ".stelvio").glob("2*") if path.is_dir()]
+
+
+def _pulumi_fails(message: str) -> CommandError:
+    return CommandError(CommandResult(stdout="", stderr=message, code=255))
+
+
+# --- State: pulled at the start, saved at the end ---
+
+
+@mark.parametrize("command", [DEPLOY, DEV, REFRESH, DESTROY], ids=lambda c: c[0])
+def test_run_starts_from_the_saved_state_and_saves_the_new_one(
+    command, stlv, home, pulumi, project
+) -> None:
+    home.files[STATE] = state_json("orders", "emails").encode()
+    started_from = []
+
+    def script(stack: FakeStack) -> None:
+        started_from.extend(stack.resources)
+        stack.save("emails", "invoices")
+
+    pulumi.script = script
+
+    result = stlv(*command)
+
+    assert result.exit_code == 0
+    assert started_from == ["orders", "emails"]
+    assert resource_names(home.files[STATE]) == ["emails", "invoices"]
+    assert _work_folders(project) == []
+
+
+@mark.parametrize(
+    ("already_deployed", "header"),
+    [(False, "Deploying NEW app shop → dev"), (True, "Deploying app shop → dev")],
+)
+def test_deploy_says_whether_the_app_is_new(already_deployed, header, stlv, home) -> None:
+    if already_deployed:
+        home.files[STATE] = state_json("orders").encode()
+
+    assert header in stlv(*DEPLOY).output.splitlines()
+
+
+@mark.parametrize("command", [REFRESH, DESTROY], ids=lambda c: c[0])
+def test_run_without_a_deployed_app_does_nothing(command, stlv, home, pulumi, project) -> None:
+    pulumi.script = lambda stack: stack.save("orders")
+
+    result = stlv(*command)
+
+    assert result.exit_code == 0
+    assert result.output.splitlines()[-1] == (f"No app deployed yet. Nothing to {command[0]}.")
+    assert STATE not in home.files
+    assert LOCK not in home.files
+    assert _work_folders(project) == []
+
+
+def test_failed_deploy_saves_what_was_created_and_unlocks(stlv, home, pulumi, project) -> None:
+    def script(stack: FakeStack) -> None:
+        stack.save("orders")
+        raise _pulumi_fails("creating Queue 'emails' failed")
+
+    pulumi.script = script
+
+    result = stlv(*DEPLOY)
+
+    assert result.exit_code == 1
+    assert "creating Queue 'emails' failed" in result.output
+    assert resource_names(home.files[STATE]) == ["orders"]
+    assert LOCK not in home.files
+    assert _work_folders(project) == []
+
+
+def test_state_rm_saves_the_state_without_the_resource(stlv, home, project) -> None:
+    home.files[STATE] = state_json("orders", "emails").encode()
+
+    result = stlv(*STATE_RM)
+
+    assert result.exit_code == 0
+    assert resource_names(home.files[STATE]) == ["emails"]
+    assert LOCK not in home.files
+    assert _work_folders(project) == []
+
+
+# --- Lock ---
+
+
+@mark.parametrize(
+    ("command", "locked_by"),
+    [
+        param(DEPLOY, "deploy", id="deploy"),
+        param(DEV, "dev-mode", id="dev"),
+        param(REFRESH, "refresh", id="refresh"),
+        param(DESTROY, "destroy", id="destroy"),
+    ],
+)
+def test_lock_is_held_while_pulumi_runs(command, locked_by, stlv, home, pulumi) -> None:
+    home.files[STATE] = state_json("orders").encode()
+    during = []
+
+    def script(stack: FakeStack) -> None:
+        during.append((json.loads(home.files[LOCK]), stack.work_folder.name))
+
+    pulumi.script = script
+
+    stlv(*command)
+
+    [(lock, folder)] = during
+    assert isinstance(lock.pop("created"), str)
+    assert lock == {"command": locked_by, "update_id": folder, "run_id": None}
+    assert LOCK not in home.files
+
+
+@mark.parametrize(
+    "command", [DEPLOY, DEV, REFRESH, DESTROY, STATE_RM, STATE_REPAIR], ids=lambda c: "-".join(c)
+)
+def test_locked_environment_refuses_the_run(command, stlv, home, pulumi, project) -> None:
+    lock = {"command": "destroy", "created": "2026-03-17T12:00:00+00:00", "update_id": "other"}
+    home.files[STATE] = state_json("orders").encode()
+    home.files[LOCK] = json.dumps(lock).encode()
+    before = dict(home.files)
+    pulumi.script = lambda stack: stack.save("emails")
+
+    result = stlv(*command)
+
+    assert result.exit_code == 4
+    assert "Environment 'dev' is locked by 'destroy'" in " ".join(result.output.split())
+    assert "stlv unlock dev" in result.output
+    assert home.files == before
+    assert _work_folders(project) == []
+
+
+@mark.parametrize(
+    "command",
+    [("diff", "dev"), ("outputs", "dev"), ("state", "list", "--env", "dev")],
+    ids=lambda c: c[0],
+)
+def test_reading_commands_run_beside_a_lock_and_write_nothing(
+    command, stlv, home, project
+) -> None:
+    lock = {"command": "deploy", "created": "2026-03-17T12:00:00+00:00", "update_id": "other"}
+    home.files[STATE] = state_json("orders").encode()
+    home.files[LOCK] = json.dumps(lock).encode()
+    before = dict(home.files)
+
+    result = stlv(*command)
+
+    assert result.exit_code == 0
+    assert home.files == before
+    assert _work_folders(project) == []
+
+
+def test_lock_is_released_when_the_stack_cannot_be_opened(
+    stlv, home, project, monkeypatch
+) -> None:
+    monkeypatch.setattr(
+        "stelvio.command_run.create_or_select_stack",
+        Mock(side_effect=_pulumi_fails("no such plugin")),
+    )
+
+    with raises(CommandError, match="no such plugin"):
+        stlv(*DEPLOY)
+
+    assert LOCK not in home.files
+    assert STATE not in home.files
+    assert _work_folders(project) == []
+
+
+def test_unlock_removes_the_lock_and_marks_its_run_as_failed(stlv, home) -> None:
+    lock = {"command": "deploy", "created": "2026-03-17T12:00:00+00:00", "update_id": "run-1"}
+    record = {"id": "run-1", "command": "deploy", "time_completed": None, "errors": None}
+    home.files[LOCK] = json.dumps(lock).encode()
+    home.files["update/shop/dev/run-1.json"] = json.dumps(record).encode()
+
+    result = stlv("unlock", "dev")
+
+    assert result.exit_code == 0
+    assert "✓ Unlocked (was locked by 'deploy' since" in result.output
+    assert LOCK not in home.files
+    record = json.loads(home.files["update/shop/dev/run-1.json"])
+    assert isinstance(record.pop("time_completed"), str)
+    assert record == {
+        "id": "run-1",
+        "command": "deploy",
+        "errors": ["Force unlocked - operation did not complete"],
+    }
+
+
+def test_unlock_without_a_lock_says_so(stlv, home) -> None:
+    result = stlv("unlock", "dev")
+
+    assert result.exit_code == 0
+    assert result.output.splitlines()[-1] == "No lock found for environment 'dev'"
+    assert home.files == {}
+
+
+# --- Update records ---
+
+
+@mark.parametrize(
+    ("command", "recorded_as"),
+    [
+        param(DEPLOY, "deploy", id="deploy"),
+        param(DEV, "dev-mode", id="dev"),
+        param(REFRESH, "refresh", id="refresh"),
+        param(DESTROY, "destroy", id="destroy"),
+        param(STATE_RM, "state-remove", id="state-rm"),
+        param(STATE_REPAIR, "state-repair", id="state-repair"),
+    ],
+)
+def test_each_run_that_locks_leaves_a_completed_record(command, recorded_as, stlv, home) -> None:
+    home.files[STATE] = state_json("orders").encode()
+
+    stlv(*command)
+
+    [key] = keys(home.files, "update/shop/dev/")
+    record = json.loads(home.files[key])
+    assert isinstance(record.pop("time_started"), str)
+    assert isinstance(record.pop("time_completed"), str)
+    assert record == {
+        "id": key.removeprefix("update/shop/dev/").removesuffix(".json"),
+        "command": recorded_as,
+        "run_id": None,
+        "errors": None,
+    }
+
+
+def test_record_is_open_during_the_run_and_ends_with_its_error(stlv, home, pulumi) -> None:
+    during = []
+
+    def script(stack: FakeStack) -> None:
+        [key] = keys(home.files, "update/shop/dev/")
+        during.append(json.loads(home.files[key]))
+        raise _pulumi_fails("creating Queue 'emails' failed")
+
+    pulumi.script = script
+
+    stlv(*DEPLOY)
+
+    [record] = during
+    assert (record["time_completed"], record["errors"]) == (None, None)
+    [key] = keys(home.files, "update/shop/dev/")
+    [error] = json.loads(home.files[key])["errors"]
+    assert "creating Queue 'emails' failed" in error
+
+
+# --- Snapshots ---
+
+
+@mark.parametrize(
+    ("command", "snapshots"),
+    [
+        param(DEPLOY, [["emails"]], id="deploy"),
+        param(DEV, [["emails"]], id="dev"),
+        param(REFRESH, [], id="refresh"),
+    ],
+)
+def test_deploys_leave_a_snapshot_of_the_new_state(command, snapshots, stlv, home, pulumi) -> None:
+    home.files[STATE] = state_json("orders").encode()
+    pulumi.script = lambda stack: stack.save("emails")
+
+    stlv(*command)
+
+    snapshot_keys = keys(home.files, "snapshot/")
+    assert [resource_names(home.files[key]) for key in snapshot_keys] == snapshots
+    assert snapshot_keys == keys(home.files, "snapshot/shop/dev/")
+
+
+@mark.parametrize(
+    ("left", "snapshots"),
+    [
+        param((), ["snapshot/shop/prod/1.json"], id="all-destroyed"),
+        param(
+            ("orders",),
+            ["snapshot/shop/dev/1.json", "snapshot/shop/prod/1.json"],
+            id="one-left",
+        ),
+    ],
+)
+def test_destroy_deletes_the_snapshots_once_nothing_is_left(
+    left, snapshots, stlv, home, pulumi
+) -> None:
+    home.files[STATE] = state_json("orders", "emails").encode()
+    home.files["snapshot/shop/dev/1.json"] = b"{}"
+    home.files["snapshot/shop/prod/1.json"] = b"{}"
+    pulumi.script = lambda stack: stack.save(*left)
+
+    stlv(*DESTROY)
+
+    assert keys(home.files, "snapshot/") == snapshots
+
+
+# --- Saves in the background, while Pulumi runs ---
+
+
+def _uploaded_states(home: FakeHome) -> list[list[str]]:
+    return [resource_names(data) for key, data in home.uploads if key == STATE]
+
+
+def _let_the_background_save_run() -> None:
+    # A save that must not happen leaves nothing to wait for. Too short a pause can only hide
+    # a bug, never fail a correct run.
+    time.sleep(0.2)
+
+
+@mark.parametrize("command", [DEPLOY, DEV, REFRESH, DESTROY], ids=lambda c: c[0])
+def test_state_is_saved_while_pulumi_still_runs(command, stlv, home, pulumi) -> None:
+    home.files[STATE] = state_json("orders").encode()
+
+    def script(stack: FakeStack) -> None:
+        stack.save("orders", "emails")
+        stack.finish("emails")
+        home.wait_until(lambda: _uploaded_states(home) == [["orders", "emails"]])
+
+    pulumi.script = script
+
+    assert stlv(*command).exit_code == 0
+
+
+def test_unchanged_state_is_not_saved_again_in_the_background(stlv, home, pulumi) -> None:
+    during = []
+
+    def script(stack: FakeStack) -> None:
+        stack.save("orders")
+        stack.finish("orders")
+        home.wait_until(lambda: _uploaded_states(home) == [["orders"]])
+        stack.finish("orders")
+        _let_the_background_save_run()
+        during.extend(_uploaded_states(home))
+
+    pulumi.script = script
+
+    stlv(*DEPLOY)
+
+    assert during == [["orders"]]
+
+
+def test_half_written_state_is_not_saved_in_the_background(stlv, home, pulumi) -> None:
+    def script(stack: FakeStack) -> None:
+        stack.state_file.write_text(state_json("orders")[:-10])
+        stack.finish("orders")
+        _let_the_background_save_run()
+        assert keys(home.files, "state/") == []
+        stack.save("orders")
+        stack.finish("orders")
+        home.wait_until(lambda: _uploaded_states(home) == [["orders"]])
+
+    pulumi.script = script
+
+    assert stlv(*DEPLOY).exit_code == 0
+
+
+def test_failed_background_save_is_tried_again_and_does_not_stop_the_deploy(
+    stlv, home, pulumi
+) -> None:
+    home.fail_next_write("state/", ConnectionError("network down"))
+
+    def script(stack: FakeStack) -> None:
+        stack.save("orders")
+        stack.finish("orders")
+        home.wait_until(lambda: home.failed_uploads == [STATE])
+        stack.finish("orders")
+        home.wait_until(lambda: _uploaded_states(home) == [["orders"]])
+
+    pulumi.script = script
+
+    assert stlv(*DEPLOY).exit_code == 0
+
+
+# --- What the first run in an account or environment sets up ---
+
+
+@mark.parametrize(
+    ("bootstrap", "storage"),
+    [
+        param(None, "created-bucket", id="none"),
+        param({"version": 1, "state": "old-bucket"}, "created-bucket", id="old"),
+        param({"version": 2, "state": "my-bucket"}, "my-bucket", id="current"),
+    ],
+)
+def test_bootstrap_names_the_storage(bootstrap, storage, stlv, home) -> None:
+    if bootstrap:
+        home.params["/stlv/bootstrap"] = json.dumps(bootstrap)
+
+    stlv(*DEPLOY)
+
+    assert home.storage == storage
+    assert json.loads(home.params["/stlv/bootstrap"]) == {"version": 2, "state": storage}
+
+
+def test_passphrase_is_made_once_and_reused(stlv, home, pulumi) -> None:
+    stlv(*DEPLOY)
+    created = home.params["/stlv/passphrase/shop/dev"]
+    stlv(*DEPLOY)
+
+    assert len(created) >= 32
+    assert pulumi.passphrases == [created, created]
+    assert home.params["/stlv/passphrase/shop/dev"] == created
