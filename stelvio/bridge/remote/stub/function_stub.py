@@ -29,6 +29,7 @@ APP_SEGMENT = channel_segment(APP_NAME)
 STAGE_SEGMENT = channel_segment(STAGE)
 
 WEBSOCKET_STALE_TIMEOUT = 240  # 4 minutes
+REUSE_ANSWER_TIMEOUT = 1  # an answer takes one round trip
 HTTP_RESPONSE_WAIT_MAX = 25  # under API Gateway's 29 s integration timeout
 
 # Global state for connection reuse (survives across warm container invocations)
@@ -108,6 +109,17 @@ def _drop_connection() -> None:
     _ws_connection = None
     _last_connected = None
     _subscribed = False
+    _response_chunk_buffers.clear()  # the rest of a large answer went to the old connection
+
+
+async def _check_it_answers(ws: websockets.WebSocketClientProtocol) -> None:
+    """Raise unless AppSync still answers on this connection. It acknowledges a second
+    connection_init at once, but takes over a second to answer a WebSocket ping."""
+    async with asyncio.timeout(REUSE_ANSWER_TIMEOUT):
+        await ws.send(json.dumps({"type": "connection_init"}))
+        # What came while the Lambda was frozen is before it, such as answers to other stubs
+        while json.loads(await ws.recv()).get("type") != "connection_ack":
+            pass
 
 
 async def get_or_create_connection() -> tuple[websockets.WebSocketClientProtocol, bool]:
@@ -123,6 +135,10 @@ async def get_or_create_connection() -> tuple[websockets.WebSocketClientProtocol
                 # Check that the connection is recent enough to reuse.
                 age = time.time() - _last_connected
                 if age < WEBSOCKET_STALE_TIMEOUT:
+                    # It may have died while the Lambda was frozen. Checked before the request goes
+                    # out: once it is sent the handler may be running, and sending it again on a
+                    # new connection could run it twice.
+                    await _check_it_answers(_ws_connection)
                     return _ws_connection, True  # Reused!
         except Exception:  # noqa: S110
             pass  # Connection is bad, create new one
@@ -261,6 +277,20 @@ def handler(event: object, context: object) -> object:
         raise failed.error from failed.__cause__
 
 
+async def _connect_and_subscribe() -> websockets.WebSocketClientProtocol:
+    """The connection to send on, new or reused. Raises _InvocationError when there is none."""
+    try:
+        ws, _reused = await get_or_create_connection()
+    except Exception as e:
+        raise _dev_failure(f"Failed to connect to AppSync: {e!s}") from e
+    try:
+        await ensure_subscribed(ws)
+    except Exception as e:
+        _drop_connection()
+        raise _dev_failure(f"Failed to subscribe: {e!s}") from e
+    return ws
+
+
 async def async_handler(event: object, context: object) -> object:
     """Run the invocation on the local dev server. Raises _InvocationError when it failed."""
 
@@ -268,22 +298,25 @@ async def async_handler(event: object, context: object) -> object:
     t_start = time.time()
     timings = {}
 
-    # Get or create connection
-    t_connect_start = time.time()
-    try:
-        ws, _reused = await get_or_create_connection()
-        timings["connect"] = int((time.time() - t_connect_start) * 1000)
-    except Exception as e:
-        raise _dev_failure(f"Failed to connect to AppSync: {e!s}") from e
+    # The stub runs with the Function's timeout. The 0.5 s left over returns the hints below,
+    # not Lambda's "Task timed out".
+    timeout = context.get_remaining_time_in_millis() / 1000 - 0.5
+    # Capped for HTTP only: there the hint must beat API Gateway's 29 s. A queue or stream
+    # would redeliver the message of a slower handler while it still runs, again and again.
+    if _is_http_request(event):
+        timeout = min(timeout, HTTP_RESPONSE_WAIT_MAX)
+    waits_until = t_start + timeout
 
-    # Ensure subscribed
-    t_subscribe_start = time.time()
     try:
-        await ensure_subscribed(ws)
-        _subscribe_time = int((time.time() - t_subscribe_start) * 1000)
-    except Exception as e:
+        async with asyncio.timeout(timeout):
+            ws = await _connect_and_subscribe()
+        timings["connect"] = int((time.time() - t_start) * 1000)
+    except TimeoutError as e:
         _drop_connection()
-        raise _dev_failure(f"Failed to subscribe: {e!s}") from e
+        raise _dev_failure(
+            "Connecting to AppSync took all the time this call had, so nothing was run",
+            hint="Try again. If this keeps happening, raise the Function's timeout.",
+        ) from e
 
     # Publish invocation to local dev server
     request_channel = f"/stelvio/{APP_SEGMENT}/{STAGE_SEGMENT}/in"
@@ -295,14 +328,6 @@ async def async_handler(event: object, context: object) -> object:
                 context.identity, "cognito_identity_pool_id", None
             ),
         }
-    # The stub runs with the Function's timeout. The 0.5 s left over returns the hint below,
-    # not Lambda's "Task timed out".
-    timeout = context.get_remaining_time_in_millis() / 1000 - 0.5
-    # Capped for HTTP only: there the hint must beat API Gateway's 29 s. A queue or stream
-    # would redeliver the message of a slower handler while it still runs, again and again.
-    if _is_http_request(event):
-        timeout = min(timeout, HTTP_RESPONSE_WAIT_MAX)
-    waits_until = time.time() + timeout
     # Not AWS's request id: a retry has the same one, and this stub may still hold the answer
     # another one got for an earlier attempt.
     request_id = str(uuid.uuid4())
