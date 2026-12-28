@@ -140,8 +140,9 @@ def log_invocation(result: BridgeInvocationResult) -> None:
 
     console = Console()
 
-    method = result.request_method
-    path = result.request_path
+    # Escaped after the padding: the escape's own characters don't show
+    method = escape(f"{result.request_method:7s}")
+    path = escape(f"{result.request_path:48s}")
     duration_ms = result.process_time_local
     status_code = result.status_code
 
@@ -151,7 +152,7 @@ def log_invocation(result: BridgeInvocationResult) -> None:
 
     if result.error_result is not None:
         console.print(
-            f"{timestamp} [bold]{method:7s}[/bold] [bold blue]{path:48s}[/bold blue] "
+            f"{timestamp} [bold]{method}[/bold] [bold blue]{path}[/bold blue] "
             f"[bold red]ERR[/bold red] {duration_ms:7.2f}ms",
             highlight=False,
         )
@@ -179,9 +180,9 @@ def log_invocation(result: BridgeInvocationResult) -> None:
                     status_color = "red"
                 case _:
                     status_color = "white"
-            status_code = f"[bold {status_color}]{status_code}[/bold {status_color}]"
+            status_code = f"[bold {status_color}]{escape(status_code)}[/bold {status_color}]"
         console.print(
-            f"{timestamp} [bold]{method:7s}[/bold] [bold blue]{path:48s}[/bold blue] "
+            f"{timestamp} [bold]{method}[/bold] [bold blue]{path}[/bold blue] "
             f"[bold blue]{result.handler_name:48s}[/bold blue]"
             f"{status_code:3s} {duration_ms:7.2f}ms",
             highlight=False,

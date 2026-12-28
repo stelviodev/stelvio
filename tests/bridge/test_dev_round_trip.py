@@ -159,12 +159,44 @@ def test_result_reaches_the_caller_as_lambda_would_return_it(invoke, capsys, ret
     assert "OK" in capsys.readouterr().out
 
 
-@mark.parametrize("event", [None, "text", 7, ["a", "b"], {"path": 5, "requestContext": None}])
+@mark.parametrize(
+    "event",
+    [
+        None,
+        "text",
+        7,
+        ["a", "b"],
+        {"path": 5, "requestContext": None},
+        {"requestContext": {"http": "x"}},
+    ],
+)
 def test_handler_gets_any_json_event(invoke, capsys, event):
     source = "def main(event, context):\n    return {'got': event}\n"
 
     assert invoke(source, event) == {"got": event}
     assert "Traceback" not in capsys.readouterr().out
+
+
+@mark.parametrize(
+    ("event", "method", "path"),
+    [
+        param({"httpMethod": "GET", "path": "/orders"}, "GET", "/orders", id="rest_api"),
+        param(
+            {"rawPath": "/orders", "requestContext": {"http": {"method": "POST"}}},
+            "POST",
+            "/orders",
+            id="http_api_or_function_url",
+        ),
+        # The terminal takes [x] for a style and hides it, and fails on [/x]
+        param({"httpMethod": "GET", "path": "/[id]/[/x]"}, "GET", "/[id]/[/x]", id="brackets"),
+        param({"Records": []}, "N/A", "N/A", id="queue"),
+    ],
+)
+def test_terminal_names_the_request(invoke, capsys, event, method, path):
+    invoke("def main(event, context):\n    return None\n", event)
+
+    # "[<date> <time>: <loop time>] <method> <path> <handler> OK <ms>"
+    assert capsys.readouterr().out.split()[3:7] == [method, path, "functions/job.py:main", "OK"]
 
 
 @mark.parametrize(
