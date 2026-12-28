@@ -474,6 +474,22 @@ def test_refusal_shows_the_text_of_the_lock_as_it_is(field, stlv, home) -> None:
     assert "x[/nope]" in result.output
 
 
+@mark.parametrize(
+    ("locked_by", "typed"),
+    [
+        param("deploy", "deploy", id="deploy"),
+        param("dev-mode", "dev", id="dev"),
+        param("state-remove", "state rm", id="state-rm"),
+        param("state-repair", "state repair", id="state-repair"),
+    ],
+)
+def test_other_run_is_named_as_its_user_typed_it(locked_by, typed, stlv, home) -> None:
+    home.files[LOCK] = _lock_of_another_machine(command=locked_by)
+
+    assert f"is locked by '{typed}' since" in stlv(*DEPLOY).output
+    assert f"  '{typed}' ran somewhere else" in stlv("unlock", "dev").output
+
+
 def test_run_that_loses_the_race_for_the_lock_is_refused(stlv, home, pulumi, project) -> None:
     winner = {"command": "deploy", "created": "2026-03-17T12:00:00+00:00", "update_id": "other"}
     home.just_before("write", LOCK, lambda: home.files.update({LOCK: json.dumps(winner).encode()}))

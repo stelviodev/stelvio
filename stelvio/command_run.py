@@ -310,8 +310,9 @@ def _where(lock: dict) -> str:
 
 
 def _typed_command(lock_as: str) -> str:
-    """The command as the user types it; `stlv dev` locks as 'dev-mode'."""
-    return lock_as.removesuffix("-mode")
+    """The command as the user types it. Older CLIs show what the lock holds, so that stays."""
+    typed = {"dev-mode": "dev", "state-remove": "state rm", "state-repair": "state repair"}
+    return typed.get(lock_as, lock_as)
 
 
 def _load_stlv_app(env: str, dev_mode: bool, *, check_names: bool = False) -> None:
@@ -766,7 +767,7 @@ class CommandRun:
             raise
         if holder:
             raise StateLockedError(
-                command=holder["command"],
+                command=_typed_command(holder["command"]),
                 created=holder["created"],
                 update_id=holder["update_id"],
                 env=self.env,
