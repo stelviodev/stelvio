@@ -80,7 +80,7 @@ If a command stops in the middle of creating a resource, AWS may finish creating
   Check AWS. If it exists, delete it before you deploy, or you may get a second one.
 ```
 
-If the state already holds a resource under that name, only a second copy would be a leftover, and `stlv unlock` says which one to keep:
+If the state already holds a live resource under that name, only a second copy would be a leftover, and `stlv unlock` says which one to keep:
 
 ```
 ⚠ A second copy may exist: orders (SQS Queue)
