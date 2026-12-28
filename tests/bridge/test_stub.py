@@ -134,6 +134,23 @@ def test_call_after_a_timeout_gets_its_answer_on_a_new_connection(reset_global_s
     assert_subscribed(healthy)
 
 
+def test_refused_request_fails_at_once_and_the_next_call_works(reset_global_state, monkeypatch):
+    stub = reset_global_state
+    # AppSync refuses each part of a large request on its own
+    refusal = '{"type":"publish_error","errors":["denied"]}'
+    refusing = Socket([ACK, SUBSCRIBED, refusal, refusal])
+    healthy = Socket([ACK, SUBSCRIBED, answer])
+    monkeypatch.setattr(stub.websockets, "connect", AsyncMock(side_effect=[refusing, healthy]))
+
+    result = stub.handler(HTTP_GET, make_lambda_context("first"))
+
+    assert json.loads(result["body"]) == {
+        "error": "Error waiting for response: AppSync refused the request: ['denied']"
+    }
+    assert stub.handler({}, make_lambda_context("second")) == OK
+    refusing.transport.abort.assert_called_once_with()
+
+
 def test_stale_connection_is_aborted_when_the_stub_reconnects(reset_global_state, monkeypatch):
     stub = reset_global_state
     old = Socket([ACK, SUBSCRIBED, answer])

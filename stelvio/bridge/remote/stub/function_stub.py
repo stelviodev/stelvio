@@ -186,6 +186,9 @@ async def wait_for_response(
                 stlv_chunking.cleanup_stale_buffers(_response_chunk_buffers)
                 continue
 
+            if data.get("type") == "publish_error":
+                raise ConnectionError(f"AppSync refused the request: {data.get('errors', [])}")
+
             # Check if this is a data message
             if data.get("type") == "data":
                 event_data = json.loads(data["event"])
@@ -340,6 +343,8 @@ async def async_handler(event: object, context: object) -> object:
         response = await wait_for_response(ws, request_id, timeout=waits_until - time.time())
         timings["wait"] = int((time.time() - t_wait_start) * 1000)
     except Exception as e:
+        # AppSync may refuse the other chunks of this request too: the next call must not read that
+        _drop_connection()
         raise _dev_failure(f"Error waiting for response: {e!s}") from e
 
     if response is None:
