@@ -197,7 +197,7 @@ async def main(region: str, profile: str, app_name: str, env: str) -> None:
     """Main loop."""
 
     # Discover AppSync API
-    config = discover_or_create_appsync(region, profile)
+    config = discover_or_create_appsync(region=region, profile=profile)
 
     # Connect
     ws = await connect_to_appsync(asdict(config))

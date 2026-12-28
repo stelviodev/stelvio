@@ -5,6 +5,7 @@ import time
 from unittest.mock import MagicMock, patch
 
 import pytest
+from botocore.exceptions import ClientError, EndpointConnectionError
 from pulumi import AssetArchive, FileAsset
 
 from stelvio.aws._packaging import dependencies
@@ -17,6 +18,10 @@ from stelvio.bridge.remote.infrastructure import (
     find_or_create_appsync_api,
 )
 from stelvio.cli.commands import _clean_stale_caches
+from stelvio.exceptions import StelvioValidationError
+
+NOW = 1_000_000_000  # 2001-09-09
+DAY = 24 * 60 * 60
 
 # Expected AppSync API configuration
 EXPECTED_EVENT_CONFIG = {
@@ -150,10 +155,11 @@ def test_find_or_create_appsync_api_found():
 
     # Mock list_api_keys response
     mock_client.list_api_keys.return_value = {
-        "apiKeys": [{"id": "existing-api-key", "expires": 1234567890}]
+        "apiKeys": [{"id": "existing-api-key", "expires": NOW + 200 * DAY}]
     }
 
-    result = find_or_create_appsync_api(mock_client)
+    with patch("stelvio.bridge.remote.infrastructure.time.time", return_value=NOW):
+        result = find_or_create_appsync_api(mock_client)
 
     # Assertions
     assert result.api_id == "existing-api-id"
@@ -195,17 +201,13 @@ def test_find_or_create_appsync_api_not_found():
         assert result == mock_resource
 
 
-def test_find_or_create_appsync_api_found_no_keys():
-    """Test finding an existing AppSync API with no API keys."""
-    mock_client = MagicMock()
-
-    # Mock paginator
-    mock_paginator = MagicMock()
-    mock_client.get_paginator.return_value = mock_paginator
-    mock_paginator.paginate.return_value = [{"apis": [{"name": "stelvio", "apiId": "test-id"}]}]
-
-    # Mock get_api response
-    mock_client.get_api.return_value = {
+def _client_with_keys(*keys: dict) -> MagicMock:
+    """An AppSync client whose account has the `stelvio` API holding these keys."""
+    client = MagicMock()
+    client.get_paginator.return_value.paginate.return_value = [
+        {"apis": [{"name": "stelvio", "apiId": "test-id"}]}
+    ]
+    client.get_api.return_value = {
         "api": {
             "apiId": "test-id",
             "name": "stelvio",
@@ -215,14 +217,95 @@ def test_find_or_create_appsync_api_found_no_keys():
             },
         }
     }
+    client.list_api_keys.return_value = {"apiKeys": list(keys)}
+    return client
 
-    # Mock list_api_keys with no keys
-    mock_client.list_api_keys.return_value = {"apiKeys": []}
 
-    result = find_or_create_appsync_api(mock_client)
+def _denied() -> ClientError:
+    return ClientError(
+        {
+            "Error": {
+                "Code": "AccessDeniedException",
+                "Message": "explicit deny in a policy",
+            }
+        },
+        "UpdateApiKey",
+    )
 
-    assert result.api_id == "test-id"
-    assert result.api_key is None
+
+def test_api_without_keys_gets_a_new_one():
+    client = _client_with_keys()
+    client.create_api_key.return_value = {"apiKey": {"id": "new-key"}}
+
+    with patch("stelvio.bridge.remote.infrastructure.time.time", return_value=NOW):
+        result = find_or_create_appsync_api(client)
+
+    assert result.api_key == "new-key"
+    client.create_api_key.assert_called_once_with(apiId="test-id", expires=NOW + 365 * DAY)
+    client.create_api.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("expires", "renewed"),
+    [
+        pytest.param(NOW + 30 * DAY, False, id="30-days-left"),
+        pytest.param(NOW + 30 * DAY - 1, True, id="under-30-days-left"),
+        pytest.param(NOW - 59 * DAY, True, id="expired"),
+    ],
+)
+def test_key_is_extended_only_close_to_expiry_and_keeps_its_id(expires, renewed):
+    client = _client_with_keys({"id": "key-in-stubs", "expires": expires})
+
+    with patch("stelvio.bridge.remote.infrastructure.time.time", return_value=NOW):
+        result = find_or_create_appsync_api(client)
+
+    assert result.api_key == "key-in-stubs"
+    assert [c.kwargs for c in client.update_api_key.call_args_list] == (
+        [{"apiId": "test-id", "id": "key-in-stubs", "expires": NOW + 365 * DAY}] if renewed else []
+    )
+    client.create_api_key.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        pytest.param(_denied(), "explicit deny in a policy", id="refused"),
+        pytest.param(
+            EndpointConnectionError(endpoint_url="https://aws.test/apikeys/key-in-stubs"),
+            "https://aws.test/apikeys/<key>",
+            id="network-error-naming-the-secret-key-id",
+        ),
+    ],
+)
+def test_failed_renewal_of_a_valid_key_warns_and_dev_mode_goes_on(error, reason, capsys):
+    client = _client_with_keys({"id": "key-in-stubs", "expires": NOW + 1})
+    client.update_api_key.side_effect = error
+
+    with patch("stelvio.bridge.remote.infrastructure.time.time", return_value=NOW):
+        result = find_or_create_appsync_api(client)
+
+    assert result.api_key == "key-in-stubs"
+    warning = capsys.readouterr().err
+    assert warning.startswith("warning: ")
+    assert "expires on 2001-09-09" in warning
+    assert "credentials that allow appsync:UpdateApiKey" in warning
+    assert reason in warning
+    assert "key-in-stubs" not in warning
+
+
+def test_failed_renewal_of_an_expired_key_stops_with_the_permission_to_grant():
+    client = _client_with_keys({"id": "key-in-stubs", "expires": NOW})
+    client.update_api_key.side_effect = _denied()
+
+    with (
+        patch("stelvio.bridge.remote.infrastructure.time.time", return_value=NOW),
+        pytest.raises(StelvioValidationError, match="expired on 2001-09-09") as error,
+    ):
+        find_or_create_appsync_api(client)
+
+    assert "credentials that allow appsync:UpdateApiKey" in str(error.value)
+    assert "explicit deny in a policy" in str(error.value)
+    assert isinstance(error.value.__cause__, ClientError)
 
 
 def test_create_appsync_api_success():
@@ -365,7 +448,9 @@ def test_find_or_create_appsync_api_multiple_pages():
     }
 
     # Mock list_api_keys response
-    mock_client.list_api_keys.return_value = {"apiKeys": [{"id": "found-key"}]}
+    mock_client.list_api_keys.return_value = {
+        "apiKeys": [{"id": "found-key", "expires": 4102444800}]  # 2100-01-01
+    }
 
     result = find_or_create_appsync_api(mock_client)
 
