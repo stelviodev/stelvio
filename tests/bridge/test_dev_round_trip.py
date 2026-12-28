@@ -473,6 +473,23 @@ def test_handler_file_that_wraps_a_stream_keeps_the_terminal_open(
     ]
 
 
+def test_handler_file_that_sends_stdout_to_stderr_keeps_stderr_open(dev, monkeypatch, tmp_path):
+    dev.deploy(
+        "import io, sys\n"
+        "sys.stdout = io.TextIOWrapper(sys.stderr.buffer, encoding='utf-8')\n"
+        "def main(event, context):\n"
+        "    print('order', event['order'])\n"
+        "    return event['order']\n"
+    )
+    terminal = tmp_path / "terminal"  # a real file, as what happens to its descriptor counts
+    monkeypatch.setattr(sys, "stderr", terminal.open("w", encoding="utf-8"))
+
+    assert [dev.call({"order": n}) for n in (1, 2, 3)] == [1, 2, 3]
+
+    sys.stderr.close()
+    assert terminal.read_text(encoding="utf-8") == "order 1\norder 2\norder 3\n"
+
+
 def open_files():
     return len(list(Path("/dev/fd").iterdir()))
 

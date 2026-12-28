@@ -850,7 +850,7 @@ def _terminal_streams_restored() -> Generator[None, None, None]:
             # class keeps its whole module alive
             if replaced is not original and isinstance(replaced, io.IOBase):
                 fileno = _fileno(replaced)
-                if fileno is not None and fileno == filenos[name]:
+                if fileno is not None and fileno in filenos.values():
                     _terminal_wrappers.append(replaced)
             detached = name in settings and _is_detached(original)
             setattr(sys, name, io.TextIOWrapper(**settings[name]) if detached else original)
