@@ -205,7 +205,8 @@ class Unlocked:
     app_name: str
     saved_from: str | None  # the folder whose kept state it saved to storage
     last_saved_at: str | None  # ISO time; None without a state
-    being_created: list[str]  # URNs AWS may hold and the state doesn't
+    # URNs AWS may hold unknown to the state -> id of the live one the state holds, if any
+    being_created: dict[str, str | None]
 
 
 def unlock(env: str, *, force: bool = False) -> Unlocked | None:

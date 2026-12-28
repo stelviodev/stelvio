@@ -474,18 +474,28 @@ def run_unlock(env: str, *, force: bool = False) -> None:
     describe = RichDeploymentHandler(
         unlocked.app_name, env, "refresh", live_enabled=False
     ).describe_urn
-    for urn in unlocked.being_created:
+    unknown = [urn for urn, live_id in unlocked.being_created.items() if not live_id]
+    for urn in unknown:
         console.print(
             "[bold yellow]⚠[/bold yellow] Was being created when the run stopped: "
             f"{escape(describe(urn))}",
             highlight=False,
             soft_wrap=True,
         )
-    if unlocked.being_created:
+    if unknown:
         console.print(
             "  Check AWS. If it exists, delete it before you deploy, or you may get a second one.",
             soft_wrap=True,
         )
+    for urn, live_id in unlocked.being_created.items():
+        if live_id:
+            console.print(
+                f"[bold yellow]⚠[/bold yellow] A second copy may exist: {escape(describe(urn))}\n"
+                f"  Keep '{escape(live_id)}', the one Stelvio manages. "
+                "If AWS has another, delete only that one.",
+                highlight=False,
+                soft_wrap=True,
+            )
 
 
 def run_outputs(

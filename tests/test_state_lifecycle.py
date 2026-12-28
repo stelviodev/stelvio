@@ -805,6 +805,28 @@ def test_forced_unlock_says_the_same_of_the_state_in_storage(
     ]
 
 
+def test_unlock_says_to_keep_the_resource_that_the_state_already_holds(stlv, home) -> None:
+    # Pulumi lists a creation under the URN of the live resource while it makes a replacement
+    # before it deletes the old one, and it carries old entries on after a later deploy.
+    state = json.loads(state_json("orders", "invoices", creating=["orders", "orders", "invoices"]))
+    [_, orders, invoices] = state["checkpoint"]["latest"]["resources"]
+    orders["id"] = "https://sqs/shop-dev-orders-1a2b"
+    invoices["delete"] = True  # replaced: Pulumi deletes this one itself
+    home.files[LOCK] = _lock_of_another_machine()
+    home.files[STATE] = json.dumps(state).encode()
+
+    result = stlv("unlock", "dev", "--force")
+
+    assert result.output.splitlines()[-5:] == [
+        "✓ 'dev' unlocked.",
+        "⚠ Was being created when the run stopped: invoices (SQS Queue)",
+        CHECK_AWS,
+        "⚠ A second copy may exist: orders (SQS Queue)",
+        "  Keep 'https://sqs/shop-dev-orders-1a2b', the one Stelvio manages. "
+        "If AWS has another, delete only that one.",
+    ]
+
+
 def test_unlock_does_not_warn_of_resources_that_were_being_changed_or_deleted(stlv, home) -> None:
     state = json.loads(state_json("orders", creating=["orders", "emails"]))
     updating, deleting = state["checkpoint"]["latest"]["pending_operations"]
