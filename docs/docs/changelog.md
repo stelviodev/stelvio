@@ -11,6 +11,7 @@
 ### Bug Fixes
 
 - **`stlv dev` renews its AppSync key.** The key expired a year after the first `stlv dev` in an account and region, and dev mode stopped there for every app. The renewal needs `appsync:UpdateApiKey`.
+- **A linked `DynamoTable` allows batch calls and transaction checks.** `table.batch_writer()` failed with `AccessDeniedException`. The next deploy updates the IAM policy of each function that links a table. One function can now link about 12 tables, not 14, before the policy passes IAM's 6,144 character limit.
 - **`Ctrl+C` stops `stlv dev` even while a handler is running.** Before, it could hang for up to 5 minutes.
 - **`stlv dev` matches the deployed Lambda.** `context.function_name` and the `AWS_LAMBDA_*` env vars are set, and a request waits for the Function's `timeout` (up to 25 s), not 16 s.
 - **Router rejects route paths it routed wrong.** `/api/`, `api` or a `?` deployed but routed wrong. Use `/api`, `/api/*` or `/*`. A route that an earlier route always catches (`/api` next to `/api*`) is rejected too. A `*` mid-path (`/images/*.jpg`) now works for a Bucket too.
