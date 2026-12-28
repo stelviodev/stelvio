@@ -44,6 +44,7 @@ Partial Push Architecture:
     Safety: JSON validation, temp file copy (race fix), hash deduplication.
 """
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -470,7 +471,8 @@ class CommandRun:
         # From when Pulumi starts until the last save works. The folder and the lock stay while
         # it is true.
         self._unsaved = False
-        self._operation_error: Exception | None = None
+        # Why the Pulumi operation failed: reported too if the run ends with unsaved state.
+        self.operation_error: Exception | None = None
         self._ctrl_c_count = 0
         self._previous_ctrl_c_handler: Callable | int | None = None
         self._display: RichDeploymentHandler | None = None
@@ -557,17 +559,12 @@ class CommandRun:
             return json.loads(self._state_path.read_text())
         return None
 
-    def push_state(
-        self, state: dict | None = None, *, operation_error: Exception | None = None
-    ) -> None:
+    def push_state(self, state: dict | None = None) -> None:
         """Push state to S3.
 
         Args:
             state: If provided, push this dict. Otherwise push existing Pulumi state file.
-            operation_error: Why the Pulumi operation failed, reported too if the push fails or
-                Ctrl-C ends it.
         """
-        self._operation_error = operation_error
         key = STATE_KEY.format(app=self._app_name, env=self.env)
         if state is not None:
             # Pulumi's file changes last: `stlv unlock` pushes that one, and must not apply a
@@ -598,7 +595,7 @@ class CommandRun:
             run_again=run_again,
             env=self.env,
             folder=_relative(self._workdir),
-            operation_error=str(self._operation_error) if self._operation_error else None,
+            operation_error=str(self.operation_error) if self.operation_error else None,
             interrupted=interrupted,
         )
 
@@ -652,11 +649,13 @@ class CommandRun:
         if self._ctrl_c_count > 1:
             raise KeyboardInterrupt
         # stderr: stdout may be JSON.
-        sys.stderr.write(
-            "Stopping: waiting for the resources in progress, then saving the state. "
-            "Press Ctrl+C again to quit at once.\n"
-        )
-        sys.stderr.flush()
+        # With `2>&1 | tee log` Ctrl-C ends `tee` too, and the state must be saved all the same.
+        with contextlib.suppress(OSError):
+            sys.stderr.write(
+                "Stopping: waiting for the resources in progress, then saving the state. "
+                "Press Ctrl+C again to quit at once.\n"
+            )
+            sys.stderr.flush()
 
     def stop_partial_push(self) -> None:
         """Stop the partial push thread, and wait for a push in progress: it holds older state

@@ -3,6 +3,7 @@ work folder. The real commands run on an in-memory home and a fake Pulumi stack.
 
 The storage keys are written out here on purpose: an older CLI reads the same bucket."""
 
+import io
 import json
 import shutil
 import signal
@@ -209,6 +210,62 @@ def test_state_repair_saves_the_repaired_state(stlv, home) -> None:
     assert resource_names(home.files[STATE]) == ["orders"]
 
 
+# --- Output whose reader is gone: `| tee log`, where Ctrl-C ends `tee` first ---
+
+
+class _DeadPipe(io.StringIO):
+    def __init__(self, fd: int) -> None:
+        super().__init__()
+        self._fd = fd
+
+    def write(self, _text: str) -> int:
+        raise BrokenPipeError
+
+    def fileno(self) -> int:
+        return self._fd
+
+
+@fixture
+def end_reader_of(monkeypatch, tmp_path):
+    """Makes every later write to these streams fail."""
+    # Rich silences a console for good once its reader is gone.
+    monkeypatch.setattr("stelvio.pulumi.console.quiet", False)
+    monkeypatch.setattr(import_cli_commands_module().console, "quiet", False)
+    replaced = []  # the test runner reads them at the end, so they must stay alive
+
+    with (tmp_path / "pipe").open("w") as pipe:
+
+        def end(*names: str) -> None:
+            for name in names:
+                replaced.append(getattr(sys, name))
+                setattr(sys, name, _DeadPipe(pipe.fileno()))
+
+        yield end
+
+
+@mark.parametrize("command", [DEPLOY, DEV, REFRESH, DESTROY], ids=lambda c: c[0])
+@mark.parametrize("dead", [("stdout",), ("stderr",), ("stdout", "stderr")], ids="-".join)
+def test_state_is_saved_when_nobody_reads_the_output_any_more(  # noqa: PLR0913
+    dead, command, stlv, home, pulumi, project, end_reader_of
+) -> None:
+    home.files[STATE] = state_json("orders").encode()
+
+    def script(stack: FakeStack) -> None:
+        end_reader_of(*dead)
+        _ctrl_c()
+        stack.save("orders", "emails")  # the resource in progress finishes
+        raise _pulumi_fails("update canceled")
+
+    pulumi.script = script
+
+    result = stlv(*command)
+
+    assert result.exit_code == 1
+    assert resource_names(home.files[STATE]) == ["orders", "emails"]
+    assert LOCK not in home.files
+    assert _work_folders(project) == []
+
+
 # --- State that could not be saved ---
 
 
@@ -230,7 +287,8 @@ def test_failed_last_save_keeps_the_state_and_the_lock(
     [folder] = _work_folders(project)
     assert _kept_state(folder) == ["orders", "emails"]
     assert json.loads(home.files[LOCK])["update_id"] == folder.name
-    assert result.output.splitlines()[-3:] == [
+    # On stderr: stdout may be a pipe whose reader is gone.
+    assert result.stderr.splitlines()[-3:] == [
         "✗ Could not save the state of 'dev' to S3: network down",
         f"  It is kept in .stelvio/{folder.name}, and 'dev' stays locked.",
         f"  Fix the cause, then on this machine: stlv unlock dev && stlv {command[0]} dev",
@@ -311,6 +369,28 @@ def test_machines_get_pulumis_error_when_ctrl_c_ends_the_last_save(stlv, home, p
     pulumi.script = script
 
     [first, second] = _last_document(stlv(*DEPLOY, "--json").output)["errors"]
+
+    assert "Queue 'emails' failed" in first["message"]
+    assert "'deploy' was stopped before the state of 'dev' was saved to S3" in second["message"]
+
+
+def test_machines_get_pulumis_error_when_ctrl_c_ends_the_wait_for_a_background_save(
+    stlv, home, pulumi
+) -> None:
+    main = threading.get_ident()
+
+    def script(stack: FakeStack) -> None:
+        stack.save("orders")
+        home.slow_down_next_write(1)
+        stack.finish("orders")
+        home.wait_until(lambda: home.slow_write_started)
+        _ctrl_c()
+        threading.Timer(0.3, signal.pthread_kill, (main, signal.SIGINT)).start()
+        raise _pulumi_fails("Queue 'emails' failed")
+
+    pulumi.script = script
+
+    [first, second] = _last_document(stlv(*DEPLOY, "--json").stdout)["errors"]
 
     assert "Queue 'emails' failed" in first["message"]
     assert "'deploy' was stopped before the state of 'dev' was saved to S3" in second["message"]

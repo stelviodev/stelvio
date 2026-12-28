@@ -60,6 +60,7 @@ from stelvio.project import clean_name, get_dot_stelvio_dir, get_user_env, save_
 from stelvio.pulumi import ensure_pulumi
 
 console = Console()
+error_console = Console(stderr=True)
 
 app_logger = logging.getLogger("stelvio")
 # Set the logger to capture ALL messages from 'stelvio' internally
@@ -178,8 +179,9 @@ def _handle_cli_error(
         console.print("\n  If it is no longer running, run this in the project folder it ran in:")
         console.print(f"  [bold]stlv unlock {error.env}[/bold]\n")
     elif isinstance(error, (StateNotSavedError, UnlockStoppedError)):
+        # stderr: with `| tee log`, Ctrl-C ends the reader of stdout too.
         # soft_wrap: a wrapped line breaks the command a user copies.
-        console.print(
+        error_console.print(
             f"[bold red]✗[/bold red] {escape(str(error))}", highlight=False, soft_wrap=True
         )
     else:

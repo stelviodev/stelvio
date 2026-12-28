@@ -1,6 +1,7 @@
 import logging
 import os
 import traceback
+from collections.abc import Callable
 from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime
 from typing import NoReturn
@@ -56,8 +57,8 @@ def format_local_time(iso_time: str) -> str:
 
 
 def _clean_stale_caches() -> None:
-    # Runs before the final state push: a failed cleanup (another stlv run on this project
-    # removing the same dirs) must not skip it.
+    # A failed cleanup (another stlv run on this project removing the same dirs) must not fail
+    # the command.
     try:
         clean_stale_dependency_caches()
     except OSError:
@@ -118,6 +119,33 @@ def _loading(*, enabled: bool = True) -> AbstractContextManager[Status]:
     """Spinner that stops on exit, so a failing CommandRun.__enter__ leaves no residue."""
     status = console.status("Loading app...")
     return status if enabled else nullcontext(status)
+
+
+def _run_pulumi(
+    run: CommandRun,
+    operation: Callable[..., object],
+    handler: RichDeploymentHandler,
+    *,
+    show_error: bool,
+) -> CommandError | None:
+    """Run a Pulumi operation and save the state it leaves. Returns the operation's error.
+
+    The error is shown after the save: with `| tee log`, Ctrl-C ends `tee` too, and printing to
+    nobody ends the run."""
+    error: CommandError | None = None
+    run.start_partial_push()
+    try:
+        try:
+            operation(on_event=run.event_handler(display=handler))
+        except CommandError as e:
+            run.operation_error = error = e
+        finally:
+            run.stop_partial_push()
+        run.push_state()
+    finally:
+        if error and show_error:
+            _show_simple_error(error, handler)
+    return error
 
 
 def _best_effort_outputs(run: CommandRun) -> dict[str, object]:
@@ -273,19 +301,11 @@ def run_deploy(
             live_enabled=not (json_output or stream_output),
             stream_writer=stream_writer() if stream_output else None,
         )
-        error_exc: CommandError | None = None
-        run.start_partial_push()
-        try:
-            run.stack.up(on_event=run.event_handler(display=display_handler))
+        error_exc = _run_pulumi(
+            run, run.stack.up, display_handler, show_error=not (json_output or stream_output)
+        )
+        if not error_exc:
             _clean_stale_caches()
-        except CommandError as e:
-            error_exc = e
-            if not json_output and not stream_output:
-                _show_simple_error(e, display_handler)
-        finally:
-            run.stop_partial_push()
-
-        run.push_state(operation_error=error_exc)
         run.create_state_snapshot()
         run.complete_update(errors=[str(error_exc)] if error_exc else None)
 
@@ -321,18 +341,9 @@ def run_dev(env: str, show_unchanged: bool = False) -> None:
         display_handler = RichDeploymentHandler(
             run.app_name, env, "deploy", show_unchanged=show_unchanged, dev_mode=True
         )
-        error_exc: CommandError | None = None
-        run.start_partial_push()
-        try:
-            run.stack.up(on_event=run.event_handler(display=display_handler))
+        error_exc = _run_pulumi(run, run.stack.up, display_handler, show_error=True)
+        if not error_exc:
             _clean_stale_caches()
-        except CommandError as e:
-            error_exc = e
-            _show_simple_error(e, display_handler)
-        finally:
-            run.stop_partial_push()
-
-        run.push_state(operation_error=error_exc)
         run.create_state_snapshot()
         run.complete_update(errors=[str(error_exc)] if error_exc else None)
 
@@ -369,18 +380,9 @@ def run_refresh(env: str, *, json_output: bool = False) -> None:
         display_handler = RichDeploymentHandler(
             run.app_name, env, "refresh", live_enabled=not json_output
         )
-        error_exc: CommandError | None = None
-        run.start_partial_push()
-        try:
-            run.stack.refresh(on_event=run.event_handler(display=display_handler))
-        except CommandError as e:
-            error_exc = e
-            if not json_output:
-                _show_simple_error(e, display_handler)
-        finally:
-            run.stop_partial_push()
-
-        run.push_state(operation_error=error_exc)
+        error_exc = _run_pulumi(
+            run, run.stack.refresh, display_handler, show_error=not json_output
+        )
         run.complete_update(errors=[str(error_exc)] if error_exc else None)
 
         if error_exc:
@@ -417,18 +419,9 @@ def run_destroy(
             live_enabled=not (json_output or stream_output),
             stream_writer=stream_writer() if stream_output else None,
         )
-        error_exc: CommandError | None = None
-        run.start_partial_push()
-        try:
-            run.stack.destroy(on_event=run.event_handler(display=display_handler))
-        except CommandError as e:
-            error_exc = e
-            if not json_output and not stream_output:
-                _show_simple_error(e, display_handler)
-        finally:
-            run.stop_partial_push()
-
-        run.push_state(operation_error=error_exc)
+        error_exc = _run_pulumi(
+            run, run.stack.destroy, display_handler, show_error=not (json_output or stream_output)
+        )
 
         # Delete snapshots only if all resources were destroyed
         deployment = run.stack.export_stack()
