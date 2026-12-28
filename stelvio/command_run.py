@@ -221,7 +221,8 @@ def unlock(env: str, *, force: bool = False) -> Unlocked | None:
         # A folder may still be here, but newer runs may have changed the state since.
         return None
 
-    workdir = get_dot_stelvio_dir() / lock["update_id"]
+    # Resolved below the root, so that an id from storage can't lead out of `.stelvio`.
+    workdir = get_dot_stelvio_dir() / Path("/", lock["update_id"]).resolve().name
     saved = _save_kept_state(home, ctx.name, env, workdir, lock, force=force)
     # Before the lock goes: if this read fails, the next `unlock` still names what to check.
     state = _read_json(home, STATE_KEY.format(app=ctx.name, env=env)) or {}

@@ -701,6 +701,30 @@ def test_unlock_stops_when_the_folder_is_not_here(place, ran_on, stlv, home) -> 
     assert home.files == before
 
 
+@mark.parametrize(
+    ("update_id", "leads_to"),
+    [
+        param("../../other", "../other", id="relative"),
+        param("{project}/other", "other", id="absolute"),
+        param("..", ".", id="parent"),
+    ],
+)
+def test_unlock_takes_no_state_from_outside_the_work_folders(
+    update_id, leads_to, stlv, home, project
+) -> None:
+    outside = project / leads_to / ".pulumi/stacks/shop/dev.json"
+    outside.parent.mkdir(parents=True)
+    outside.write_text(state_json("another-backend"))
+    home.files[STATE] = state_json("orders").encode()
+    home.files[LOCK] = _lock_of_another_machine(update_id=update_id.format(project=project))
+    before = dict(home.files)
+
+    result = stlv("unlock", "dev")
+
+    assert result.exit_code == 1
+    assert home.files == before
+
+
 def test_forced_unlock_without_the_folder_goes_on_from_the_saved_state(stlv, home) -> None:
     home.files[STATE] = state_json("orders").encode()
     home.files[LOCK] = _lock_of_another_machine()
