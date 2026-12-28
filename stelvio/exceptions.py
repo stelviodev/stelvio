@@ -37,16 +37,16 @@ class StateNotSavedError(Exception):
         *,
         env: str,
         folder: str,
-        command: str | None = None,
+        run_again: str | None = None,
         operation_error: str | None = None,
         interrupted: bool = False,
     ):
         # The run's own failure, so that machine output can report both.
         self.operation_error = operation_error
-        run_again = f" && stlv {command} {env}" if command else ""
+        then = f" && stlv {run_again} {env}" if run_again else ""
         next_step = "Next," if interrupted else "Fix the cause, then"
         super().__init__(
             f"{reason}\n"
             f"  It is kept in {folder}, and '{env}' stays locked.\n"
-            f"  {next_step} on this machine: stlv unlock {env}{run_again}"
+            f"  {next_step} on this machine: stlv unlock {env}{then}"
         )

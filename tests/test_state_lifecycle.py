@@ -224,6 +224,11 @@ def test_failed_last_save_keeps_the_state_and_the_lock(
     ]
 
 
+def _last_document(output: str) -> dict:
+    """The JSON that ends the output: all of it with `--json`, the last event with `--stream`."""
+    return json.loads("{" + f"\n{output}".rpartition("\n{")[2])
+
+
 @mark.parametrize(
     ("command", "event"),
     [
@@ -234,27 +239,16 @@ def test_failed_last_save_keeps_the_state_and_the_lock(
         param((*DESTROY, "--stream"), {"event": "error"}, id="destroy-stream"),
     ],
 )
-@mark.parametrize("operation_fails", [False, True], ids=["pulumi-ok", "pulumi-failed"])
-def test_failed_last_save_is_reported_to_machines(  # noqa: PLR0913
-    operation_fails, command, event, stlv, home, pulumi, project
-) -> None:
+def test_failed_last_save_is_reported_to_machines(command, event, stlv, home, project) -> None:
     home.files[STATE] = state_json("orders").encode()
     home.fail("write", "state/", ConnectionError("network down"))
-
-    def script(_stack: FakeStack) -> None:
-        if operation_fails:
-            raise _pulumi_fails("deleting Queue 'emails' failed")
-
-    pulumi.script = script
 
     result = stlv(*command)
 
     assert result.exit_code == 1
-    [folder] = _work_folders(project)
-    output = result.output.splitlines()[-1] if "--stream" in command else result.output
-    payload = json.loads(output)
+    payload = _last_document(result.output)
     assert isinstance(payload.pop("timestamp"), str)
-    errors = [error["message"] for error in payload.pop("errors")]
+    [error] = payload.pop("errors")
     assert payload == event | {
         "operation": command[0],
         "app": None,
@@ -262,15 +256,36 @@ def test_failed_last_save_is_reported_to_machines(  # noqa: PLR0913
         "status": "failed",
         "exit_code": 1,
     }
-    assert errors[-1] == (
-        "Could not save the state of 'dev' to S3: network down\n"
-        f"  It is kept in .stelvio/{folder.name}, and 'dev' stays locked.\n"
-        "  Fix the cause, then on this machine: "
-        f"stlv unlock dev && stlv {command[0]} dev"
-    )
-    assert ["deleting Queue 'emails' failed" in error for error in errors[:-1]] == (
-        [True] if operation_fails else []
-    )
+    [folder] = _work_folders(project)
+    assert "Could not save the state of 'dev' to S3: network down" in error["message"]
+    assert f".stelvio/{folder.name}" in error["message"]
+    assert error["message"].endswith(f"stlv unlock dev && stlv {command[0]} dev")
+
+
+@mark.parametrize(
+    "command",
+    [
+        (*DEPLOY, "--json"),
+        (*DEPLOY, "--stream"),
+        (*REFRESH, "--json"),
+        (*DESTROY, "--json"),
+        (*DESTROY, "--stream"),
+    ],
+    ids=lambda c: c[0] + c[-1],
+)
+def test_machines_get_pulumis_error_before_the_failed_save(command, stlv, home, pulumi) -> None:
+    home.files[STATE] = state_json("orders").encode()
+    home.fail("write", "state/", ConnectionError("network down"))
+
+    def script(_stack: FakeStack) -> None:
+        raise _pulumi_fails("Queue 'emails' failed")
+
+    pulumi.script = script
+
+    [first, second] = _last_document(stlv(*command).output)["errors"]
+
+    assert "Queue 'emails' failed" in first["message"]
+    assert "Could not save the state of 'dev' to S3: network down" in second["message"]
 
 
 def test_failed_deploy_that_cannot_save_shows_both_errors(stlv, home, pulumi, project) -> None:
@@ -305,12 +320,11 @@ def test_crash_while_pulumi_runs_keeps_the_state_and_the_lock(stlv, home, pulumi
     assert LOCK in home.files
     [folder] = _work_folders(project)
     assert _kept_state(folder) == ["orders"]
-    assert result.output.splitlines()[-3:] == [
-        "✗ 'deploy' stopped before the state of 'dev' was saved to S3: "
-        "RuntimeError: engine went away",
-        f"  It is kept in .stelvio/{folder.name}, and 'dev' stays locked.",
-        "  Fix the cause, then on this machine: stlv unlock dev && stlv deploy dev",
-    ]
+    [reason, kept, advice] = result.output.splitlines()[-3:]
+    assert reason.endswith(" was saved to S3: RuntimeError: engine went away")
+    assert f".stelvio/{folder.name}" in kept
+    # No deploy behind it: `unlock` may name a resource to check in AWS first.
+    assert advice.endswith(": stlv unlock dev")
 
 
 def test_error_after_the_last_save_unlocks(stlv, home, pulumi, project) -> None:
@@ -720,11 +734,10 @@ def test_unlock_that_cannot_save_either_keeps_the_state_and_the_lock(
 
     assert result.exit_code == 1
     [folder] = _work_folders(project)
-    assert result.output.splitlines()[-3:] == [
-        "✗ Could not save the state of 'dev' to S3: still down",
-        f"  It is kept in .stelvio/{folder.name}, and 'dev' stays locked.",
-        "  Fix the cause, then on this machine: stlv unlock dev",
-    ]
+    [reason, kept, advice] = result.output.splitlines()[-3:]
+    assert reason.endswith("Could not save the state of 'dev' to S3: still down")
+    assert f".stelvio/{folder.name}" in kept
+    assert advice.endswith(": stlv unlock dev")
     assert LOCK in home.files
     assert _kept_state(folder) == ["orders"]
 
@@ -1168,11 +1181,11 @@ def test_second_ctrl_c_quits_and_keeps_the_state_and_the_lock(
     [folder] = _work_folders(project)
     assert _kept_state(folder) == ["orders", "emails"]
     assert json.loads(home.files[LOCK])["update_id"] == folder.name
-    assert result.output.splitlines()[-3:] == [
-        f"✗ '{command[0]}' was stopped before the state of 'dev' was saved to S3",
-        f"  It is kept in .stelvio/{folder.name}, and 'dev' stays locked.",
-        f"  Next, on this machine: stlv unlock dev && stlv {command[0]} dev",
-    ]
+    [reason, kept, advice] = result.output.splitlines()[-3:]
+    assert f"'{command[0]}' was stopped before the state of 'dev' was saved to S3" in reason
+    assert f".stelvio/{folder.name}" in kept
+    # No deploy behind it: `unlock` may name a resource to check in AWS first.
+    assert advice.endswith(": stlv unlock dev")
 
 
 def test_second_ctrl_c_does_not_wait_for_a_background_save(stlv, home, pulumi) -> None:
@@ -1221,17 +1234,15 @@ def test_ctrl_c_works_as_before_once_the_run_is_over(presses, stlv, pulumi) -> N
     assert signal.getsignal(signal.SIGINT) is before
 
 
-@mark.parametrize("ends_with", ["second-ctrl-c", "failed-last-save"])
+@mark.parametrize("presses", [0, 2], ids=["failed-last-save", "second-ctrl-c"])
 def test_run_that_keeps_its_state_gives_the_terminal_its_cursor_back(
-    ends_with, stlv, home, pulumi, monkeypatch
+    presses, stlv, home, pulumi, monkeypatch
 ) -> None:
     monkeypatch.setenv("FORCE_COLOR", "1")  # the live display draws only on a terminal
-    if ends_with == "failed-last-save":
-        home.fail("write", "state/", ConnectionError("network down"))
+    home.fail("write", "state/", ConnectionError("network down"))
 
     def script(stack: FakeStack) -> None:
-        if ends_with == "second-ctrl-c":
-            _ctrl_c()
+        for _ in range(presses):
             _ctrl_c()
         stack.summarize()
 

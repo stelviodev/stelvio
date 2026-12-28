@@ -492,6 +492,8 @@ class CommandRun:
                 self._display.stop_display()
             if isinstance(exc_val, StateNotSavedError):
                 return False
+            # No `&& stlv deploy` in these two: a creation may be cut off, and `stlv unlock` names
+            # what to check in AWS before the next deploy.
             command = _typed_command(self._lock_as)
             if isinstance(exc_val, KeyboardInterrupt):
                 raise self._not_saved(
@@ -556,6 +558,7 @@ class CommandRun:
             raise self._not_saved(
                 f"Could not save the state of '{self.env}' to S3: {e}",
                 operation_error,
+                run_again=_typed_command(self._lock_as),
             ) from e
         self._unsaved = False
 
@@ -564,11 +567,12 @@ class CommandRun:
         reason: str,
         operation_error: Exception | None = None,
         *,
+        run_again: str | None = None,
         interrupted: bool = False,
     ) -> StateNotSavedError:
         return StateNotSavedError(
             reason,
-            command=_typed_command(self._lock_as),
+            run_again=run_again,
             env=self.env,
             folder=_relative(self._workdir),
             operation_error=str(operation_error) if operation_error else None,
