@@ -781,7 +781,7 @@ def test_link_that_fails_at_call_time_fails_the_lambda(dev, capsys, reads):
 
 
 @mark.parametrize("error", [SystemExit("no vault"), asyncio.CancelledError("no vault")], ids=repr)
-@mark.parametrize("raised_by", ["link", "output"])
+@mark.parametrize("raised_by", ["link", "output", "combined_output"])
 def test_link_that_exits_or_cancels_fails_the_lambda(dev, raised_by, error):
     class Vault:
         online = True
@@ -792,12 +792,12 @@ def test_link_that_exits_or_cancels_fails_the_lambda(dev, raised_by, error):
             return url
 
         def link(self):
-            url = "https://vault"
-            url = (
-                self.read(url)
-                if raised_by == "link"
-                else pulumi.Output.from_input(url).apply(self.read)
-            )
+            if raised_by == "link":
+                url = self.read("https://vault")
+            else:
+                url = pulumi.Output.from_input("https://vault").apply(self.read)
+            if raised_by == "combined_output":
+                url = pulumi.Output.concat(url, "/v1")
             return Link("vault", properties={"url": url}, permissions=[])
 
     vault = Vault()

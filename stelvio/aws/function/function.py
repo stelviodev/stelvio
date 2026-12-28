@@ -455,16 +455,18 @@ class Function(
         async def read() -> tuple[dict[str, str], CodeType | None]:
             return await self._get_environment_for_bridge_event(), self._stlv_resources_code
 
-        reading = None
         try:
             # Not `asyncio.run`: it cancels every Output still running, and a link may keep one for
             # the next call
             loop = _links_loop()
             reading = loop.create_task(read())
-            return loop.run_until_complete(reading), None
+            while not reading.done():
+                # asyncio raises these here once for each task they pass, such as those of an
+                # `Output.all`: left on the loop, the rest would fail the next calls
+                with suppress(SystemExit, KeyboardInterrupt):
+                    loop.run_until_complete(reading)
+            return reading.result(), None
         except BaseException as e:
-            if reading is not None:
-                reading.cancel()  # a SystemExit leaves it waiting, to raise that in the next call
             return None, e
 
     async def _get_environment_for_bridge_event(self) -> dict[str, str]:
