@@ -476,7 +476,8 @@ def destroy(env: str | None, yes: bool, json_output: bool, stream_output: bool) 
 @click.option(
     "--force",
     is_flag=True,
-    help="Unlock even if the command ran on another machine. The state it kept there is lost.",
+    help="Unlock even if the state the command kept is not here or can't be read. "
+    "That state is lost.",
 )
 def unlock(env: str | None, force: bool) -> None:
     """
