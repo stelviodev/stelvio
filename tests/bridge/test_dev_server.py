@@ -84,7 +84,7 @@ def test_connection_stays_alive_while_a_burst_of_requests_waits(monkeypatch):
                 listener.websockets,
                 "connect",
                 lambda _uri, **options: real_connect(
-                    f"ws://127.0.0.1:{port}", **{**options, "subprotocols": None}
+                    f"ws://127.0.0.1:{port}", **{**options, "subprotocols": None, "proxy": None}
                 ),
             )
             ws = await connect_to_appsync(
