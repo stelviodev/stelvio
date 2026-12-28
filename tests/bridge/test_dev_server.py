@@ -12,7 +12,6 @@ from stelvio.bridge.local import listener
 from stelvio.bridge.local.dtos import BridgeInvocationResult
 from stelvio.bridge.local.listener import (
     connect_to_appsync,
-    log_invocation,
     publish,
     publish_to_channel,
     subscribe_to_channel,
@@ -214,118 +213,6 @@ def test_publish_error(mock_format_exception, mock_json_loads, mock_publish_to_c
     )
 
 
-@patch("stelvio.bridge.local.listener.Console")
-@patch("stelvio.bridge.local.listener.datetime.datetime")
-@patch("stelvio.bridge.local.listener.asyncio.get_running_loop")
-@patch("stelvio.bridge.local.listener.NOT_A_TEAPOT", 418)
-def test_log_invocation_success(mock_get_running_loop, mock_datetime_class, mock_console_class):
-    mock_console = MagicMock()
-    mock_console_class.return_value = mock_console
-
-    mock_now = MagicMock()
-    mock_now.strftime.return_value = "12:00:00"
-    mock_now.time.return_value = 3600.0
-    mock_datetime_class.now.return_value = mock_now
-
-    mock_loop = MagicMock()
-    mock_loop.time.return_value = 3600.0
-    mock_get_running_loop.return_value = mock_loop
-
-    result = BridgeInvocationResult(
-        success_result={"statusCode": 200},
-        error_result=None,
-        request_path="/test",
-        request_method="GET",
-        process_time_local=123.45,
-        status_code=200,
-        handler_name="test_handler",
-    )
-
-    log_invocation(result)
-
-    # Check print calls
-    assert mock_console.print.call_count == 1
-    call_args = mock_console.print.call_args[0][0]
-    assert "[bold]GET    [/bold]" in call_args
-    assert "/test" in call_args
-    assert "[bold green]200[/bold green]" in call_args
-    assert "123.45ms" in call_args
-
-
-@patch("stelvio.bridge.local.listener.Console")
-@patch("stelvio.bridge.local.listener.datetime")
-@patch("stelvio.bridge.local.listener.asyncio.get_running_loop")
-@patch("stelvio.bridge.local.listener.traceback.format_exception")
-def test_log_invocation_error(
-    mock_format_exception, mock_get_running_loop, mock_datetime, mock_console_class
-):
-    mock_console = MagicMock()
-    mock_console_class.return_value = mock_console
-
-    mock_datetime.datetime.now.return_value.strftime.return_value = "12:00:00"
-    mock_datetime.datetime.now.return_value.time.return_value = 3600.0
-
-    mock_loop = MagicMock()
-    mock_loop.time.return_value = 3600.0
-    mock_get_running_loop.return_value = mock_loop
-
-    error = RuntimeError("test error")
-    result = BridgeInvocationResult(
-        success_result=None,
-        error_result=error,
-        request_path="/test",
-        request_method="POST",
-        process_time_local=67.89,
-        status_code=-1,
-    )
-
-    mock_format_exception.return_value = ["line1", "line2"]
-
-    log_invocation(result)
-
-    # Check that traceback and log are printed
-    calls = [call[0][0] for call in mock_console.print.call_args_list]
-    assert any("line1" in call for call in calls)
-    assert any("line2" in call for call in calls)
-    assert any(
-        "[bold]POST   [/bold]" in call and "[bold red]ERR[/bold red]" in call for call in calls
-    )
-
-
-@patch("stelvio.bridge.local.listener.Console")
-@patch("stelvio.bridge.local.listener.datetime")
-@patch("stelvio.bridge.local.listener.asyncio.get_running_loop")
-def test_log_invocation_teapot(mock_get_running_loop, mock_datetime, mock_console_class):
-    mock_console = MagicMock()
-    mock_console_class.return_value = mock_console
-
-    mock_datetime.datetime.now.return_value.strftime.return_value = "12:00:00"
-    mock_datetime.datetime.now.return_value.time.return_value = 3600.0
-
-    mock_loop = MagicMock()
-    mock_loop.time.return_value = 3600.0
-    mock_get_running_loop.return_value = mock_loop
-
-    result = BridgeInvocationResult(
-        success_result=None,
-        error_result=None,
-        request_path="/test",
-        request_method="GET",
-        process_time_local=100.0,
-        status_code=418,
-        handler_name="test_handler",
-    )
-
-    log_invocation(result)
-
-    # Check print calls
-    assert mock_console.print.call_count == 1
-    call_args = mock_console.print.call_args[0][0]
-    assert "[bold]GET    [/bold]" in call_args
-    assert "❌🫖" in call_args
-    assert "100.00ms" in call_args
-
-
 class ConcreteBridgeableComponent(BridgeableMixin):
     """Concrete implementation for testing purposes."""
 
@@ -443,8 +330,9 @@ class FakeWs:
         (KeyError("context"), "KeyError: 'context'"),
         (ConnectionError("handler failed"), "ConnectionError: handler failed"),
         (ValueError("bad name \ud83d"), "ValueError: bad name \\ud83d"),
+        (ValueError("no [/x] in :secret:"), "ValueError: no [/x] in :secret:"),
     ],
-    ids=["key_error", "connection_error", "character_the_terminal_cannot_write"],
+    ids=["key_error", "connection_error", "character_the_terminal_cannot_write", "markup"],
 )
 def test_main_keeps_listening_after_a_message_the_handler_cannot_process(
     monkeypatch, capsys, error, expected_log
@@ -468,19 +356,27 @@ def test_main_keeps_listening_after_a_message_the_handler_cannot_process(
     assert expected_log in capsys.readouterr().out
 
 
-def test_main_keeps_listening_after_an_appsync_error_the_terminal_cannot_write(monkeypatch):
+def test_main_shows_what_appsync_refused_and_keeps_listening(monkeypatch):
+    # A terminal that takes less than UTF-8 must not end the server
     terminal = io.TextIOWrapper(io.BytesIO(), encoding="ascii")
     monkeypatch.setattr(sys, "stdout", terminal)
     config = AppSyncResource(api_id="id", http_endpoint="h", realtime_endpoint="r", api_key="k")
-    errors = [json.dumps({"type": "publish_error", "errors": [e]}) for e in ("é", "second")]
+    messages = [
+        {"type": "publish_error", "errors": ["é :secret:"]},
+        {"type": "publish_error"},
+        {"type": "publish_success", "successful": [{"index": 0}], "failed": []},
+        {"type": "publish_success", "successful": [], "failed": [{"index": 0}]},
+    ]
+    websocket = FakeWs(json.dumps(message) for message in messages)
     monkeypatch.setattr(listener, "discover_or_create_appsync", lambda *_: config)
-    monkeypatch.setattr(listener, "connect_to_appsync", AsyncMock(return_value=FakeWs(errors)))
+    monkeypatch.setattr(listener, "connect_to_appsync", AsyncMock(return_value=websocket))
     monkeypatch.setattr(listener, "subscribe_to_channel", AsyncMock())
 
     _run(listener.main("us-east-1", "default", "app", "dev"))
 
     terminal.seek(0)
-    assert terminal.read().splitlines()[-2:] == [
-        "AppSync publish_error: ['\\xe9']",
-        "AppSync publish_error: ['second']",
+    assert terminal.read().splitlines()[-3:] == [
+        "AppSync refused an answer: ['\\xe9 :secret:']",
+        "AppSync refused an answer: []",
+        "AppSync refused an answer: [{'index': 0}]",
     ]

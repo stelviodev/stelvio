@@ -213,6 +213,18 @@ def reassemble_chunk(chunk: dict, buffers: dict[str, ChunkBuffer]) -> tuple[dict
     return None, False
 
 
+def publish_refusal(message: dict) -> list | None:
+    """What AppSync says about an event it didn't take; None for every other message. It answers
+    `publish_success` also when it refuses an event, such as one with half an emoji, and lists that
+    event under `failed`."""
+    match message.get("type"):
+        case "publish_error":
+            return message.get("errors") or []
+        case "publish_success":
+            return message.get("failed") or None
+    return None
+
+
 def cleanup_stale_buffers(buffers: dict[str, ChunkBuffer]) -> list[str]:
     """
     Remove stale buffers that have timed out.

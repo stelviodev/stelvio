@@ -26,6 +26,8 @@ Your public entrypoint (API Gateway URL / Function URL) stays the same — you h
 No changes to `stlv_app.py` are needed.
 
 ```python
+from stelvio.aws.api_gateway import RestApi
+
 @app.run
 def run() -> None:
     api = RestApi("MyApi")
@@ -82,11 +84,15 @@ Since your workstation is likely equipped with more RAM than your Lambda functio
 
 A dev request waits for your handler up to the Function's `timeout`. For API routes and Function URLs the wait is capped at 25 s, because API Gateway cuts a request off soon after: at [29 s](https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-execution-service-limits-table.html) for a `RestApi` and [30 s](https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-quotas.html) for an `HttpApi`. When the wait ends, the caller gets "Local dev server did not respond within 25.0 s", with the seconds it waited. The message is the same when `stlv dev` isn't running.
 
-Your local handler keeps running after that. A queue, stream, topic, bucket or `Cron` event comes again, and the handler runs a second time. Raise the Function's `timeout` before you stop at a breakpoint in one.
+Your local handler keeps running after that. A queue, stream, topic, bucket or `Cron` event comes again, and the handler runs a second time. Raise the Function's `timeout` before you stop at a breakpoint in one. For a queue, raise its `visibility_timeout` to at least the same value.
 
 ### One handler at a time
 
 `stlv dev` runs one handler at a time, and other requests wait for it. A request that waited longer than its limit above is skipped, with a line in the terminal. For AWS that is a failed try, so [Errors and retries](#errors-and-retries) says what comes next. If a queue has a dead-letter queue, a message that is skipped each time ends up there, and your handler never sees it.
+
+### Signal handlers
+
+A signal handler that your handler file sets while it loads, such as one for SIGTERM or an alarm, has no effect in `stlv dev`. On Lambda it is set as usual.
 
 ### Request/Response Size Limits
 

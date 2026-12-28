@@ -53,7 +53,7 @@ orders_queue = Queue(
 |----------------------|----------|-----------------------------------------------------------|
 | `fifo`               | `False`  | Enable FIFO (First-In-First-Out) queue ordering           |
 | `delay`              | `0`      | Default delay (in seconds) before messages become visible |
-| `visibility_timeout` | `60`     | Time (in seconds) a message is hidden after being read    |
+| `visibility_timeout` | `60`     | Time (in seconds) a message is hidden after being read. Must be at least the `timeout` of each [subscribed](#lambda-configuration) function |
 | `retention`          | `345600` | Message retention period in seconds (default: 4 days)     |
 | `dlq`                | `None`   | Dead-letter queue configuration                           |
 
@@ -74,7 +74,7 @@ When you create a FIFO queue, Stelvio automatically:
     AWS requires FIFO queue names to end with `.fifo`. Stelvio handles this automatically when you set `fifo=True`.
 
 !!! warning "FIFO Throughput"
-    FIFO queues have lower [throughput](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/quotas-messages.html) than standard queues (300 messages/second without batching, 3,000 with high-throughput mode). Use standard queues when message order isn't critical.
+    FIFO queues have lower [throughput](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/quotas-messages.html) than standard queues: 300 messages/second without batching, 3,000 with it. AWS's [high throughput mode](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/high-throughput-fifo.html) allows more. Use standard queues when message order isn't critical.
 
 ## Dead-Letter Queues
 
@@ -89,7 +89,7 @@ orders_dlq = Queue("orders-dlq")
 # Reference DLQ by Queue component
 orders_queue = Queue("orders", dlq=DlqConfig(queue=orders_dlq))
 
-# Custom retry count (default is 3)
+# Custom number of tries (default is 3)
 orders_queue = Queue(
     "orders",
     dlq=DlqConfig(queue=orders_dlq, retry=5)
@@ -102,10 +102,12 @@ orders_queue = Queue(
 )
 ```
 
+`retry` counts every try, the first one too. With `retry=3`, a message that fails three times moves to the DLQ.
+
 !!! tip "DLQ Best Practices"
     - Always configure a DLQ for production queues to capture failed messages
     - Set up alerts on your DLQ to detect processing failures
-    - Choose retry counts based on your use case (typically 3-5 retries)
+    - Choose `retry` based on your use case. AWS recommends [at least 5](https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-configure.html) for a queue with a subscribed function
 
 ## Queue Subscriptions
 
@@ -141,6 +143,8 @@ from stelvio.aws.queue import Queue
 orders_queue = Queue("orders")
 orders_queue.subscribe("processor", "functions/orders.process", memory=512, timeout=60)
 ```
+
+Keep the queue's `visibility_timeout` at least as long as the function's `timeout`. AWS refuses to create or change a subscription otherwise. It doesn't check when you only raise the `timeout` of a deployed one: the deploy passes, and a message can be processed twice. AWS recommends a `visibility_timeout` of [six times](https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-configure.html) the `timeout`.
 
 ### Batch Size
 
@@ -379,13 +383,13 @@ fulfillment_queue.subscribe(
 This creates a two-stage processing pipeline:
 
 1. **Order Processing Lambda** (`functions/orders.process`):
-   - Triggered by messages in `orders_queue`
-   - Validates and processes incoming orders
-   - Sends fulfillment tasks to `fulfillment_queue`
+    - Triggered by messages in `orders_queue`
+    - Validates and processes incoming orders
+    - Sends fulfillment tasks to `fulfillment_queue`
 
 2. **Fulfillment Lambda** (`functions/fulfillment.fulfill`):
-   - Triggered by messages in `fulfillment_queue`
-   - Handles order fulfillment (shipping, inventory, etc.)
+    - Triggered by messages in `fulfillment_queue`
+    - Handles order fulfillment (shipping, inventory, etc.)
 
 ## Buckets and Topics Sending to a Queue
 

@@ -16,10 +16,26 @@ import pytest
 from stelvio.bridge.local import listener
 
 
-@pytest.mark.parametrize("interrupt_phase", ["parent", "worker"])
+@pytest.mark.parametrize(
+    "interrupt_phase",
+    [
+        "parent",
+        "links",
+        "import",
+        "own_signal_handlers",
+        "own_alarm",
+        "locked_stream",
+        "full_pipe",
+        "detached_stdout",
+        "detached_stderr",
+        "worker",
+    ],
+)
 def test_cli_interrupt_exits_with_blocked_handler(interrupt_phase, tmp_path):
     if interrupt_phase == "worker" and not hasattr(signal, "pthread_kill"):
         pytest.skip("Thread-directed signals require pthread_kill")
+    if interrupt_phase == "own_alarm" and not hasattr(signal, "SIGALRM"):
+        pytest.skip("Windows has no SIGALRM")
     with subprocess.Popen(  # noqa: S603
         [
             sys.executable,
@@ -47,12 +63,12 @@ def test_cli_interrupt_exits_with_blocked_handler(interrupt_phase, tmp_path):
                     assert chunk, "Child closed stdout before readiness"
                     output += chunk
 
-            shutdown_deadline = time.monotonic() + (1 if interrupt_phase == "parent" else 5)
-            if interrupt_phase == "parent":
-                child.send_signal(signal.SIGINT)
+            shutdown_deadline = time.monotonic() + (5 if interrupt_phase == "worker" else 1)
             if interrupt_phase == "worker":
                 child.stdin.write(b"\n")
                 child.stdin.flush()
+            else:
+                child.send_signal(signal.SIGINT)
             stdout, stderr = child.communicate(
                 timeout=max(0, shutdown_deadline - time.monotonic())
             )
@@ -140,6 +156,23 @@ def test_bridge_restores_signal_state_and_closes_loop(monkeypatch, outcome):
         finally:
             signal.set_wakeup_fd(previous_fd)
             signal.signal(signal.SIGINT, previous_handler)
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGALRM"), reason="Windows has no SIGALRM")
+def test_bridge_keeps_an_alarm_handler_the_app_set(monkeypatch):
+    alarms = []
+
+    async def main(**_kwargs):
+        signal.raise_signal(signal.SIGALRM)
+
+    monkeypatch.setattr(listener, "main", main)
+    previous = signal.signal(signal.SIGALRM, lambda *_: alarms.append("app"))
+    try:
+        listener.run_bridge_server("us-east-1", "default", "app", "dev")
+    finally:
+        signal.signal(signal.SIGALRM, previous)
+
+    assert alarms == ["app"]
 
 
 def test_bridge_runs_outside_main_thread(monkeypatch):

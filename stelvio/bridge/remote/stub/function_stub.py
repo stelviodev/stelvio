@@ -28,14 +28,12 @@ ENDPOINT_ID = os.environ.get("STLV_DEV_ENDPOINT_ID", "endpoint_id")
 APP_SEGMENT = channel_segment(APP_NAME)
 STAGE_SEGMENT = channel_segment(STAGE)
 
-WEBSOCKET_STALE_TIMEOUT = 240  # 4 minutes
 REUSE_ANSWER_TIMEOUT = 1  # an answer takes one round trip
 HTTP_RESPONSE_WAIT_MAX = 25  # under API Gateway's 29 s integration timeout
 
 # Global state for connection reuse (survives across warm container invocations)
 _event_loop = None
 _ws_connection = None
-_last_connected = None
 _subscribed = False
 
 # Chunk buffers for reassembling chunked responses
@@ -102,12 +100,11 @@ async def subscribe_to_channel(ws: websockets.WebSocketClientProtocol) -> None:
 
 def _drop_connection() -> None:
     """Forget the cached connection and abort its socket, so the next call reconnects."""
-    global _ws_connection, _last_connected, _subscribed  # noqa: PLW0603
+    global _ws_connection, _subscribed  # noqa: PLW0603
 
     if _ws_connection is not None:
         _ws_connection.transport.abort()
     _ws_connection = None
-    _last_connected = None
     _subscribed = False
     _response_chunk_buffers.clear()  # the rest of a large answer went to the old connection
 
@@ -124,7 +121,7 @@ async def _check_it_answers(ws: websockets.WebSocketClientProtocol) -> None:
 
 async def get_or_create_connection() -> tuple[websockets.WebSocketClientProtocol, bool]:
     """Get existing connection or create new one."""
-    global _ws_connection, _last_connected  # noqa: PLW0603
+    global _ws_connection  # noqa: PLW0603
 
     # Check if we have a valid connection
     if _ws_connection is not None:
@@ -132,20 +129,16 @@ async def get_or_create_connection() -> tuple[websockets.WebSocketClientProtocol
             # Check if connection is still open (websockets uses close_code)
             # If close_code is None, connection is still open
             if _ws_connection.close_code is None:
-                # Check that the connection is recent enough to reuse.
-                age = time.time() - _last_connected
-                if age < WEBSOCKET_STALE_TIMEOUT:
-                    # It may have died while the Lambda was frozen. Checked before the request goes
-                    # out: once it is sent the handler may be running, and sending it again on a
-                    # new connection could run it twice.
-                    await _check_it_answers(_ws_connection)
-                    return _ws_connection, True  # Reused!
+                # It may have died while the Lambda was frozen. Checked before the request goes
+                # out: once it is sent the handler may be running, and sending it again on a new
+                # connection could run it twice.
+                await _check_it_answers(_ws_connection)
+                return _ws_connection, True  # Reused!
         except Exception:  # noqa: S110
             pass  # Connection is bad, create new one
 
     _drop_connection()
     _ws_connection = await connect_to_appsync()
-    _last_connected = time.time()
     return _ws_connection, False  # New connection
 
 
@@ -202,8 +195,13 @@ async def wait_for_response(
                 stlv_chunking.cleanup_stale_buffers(_response_chunk_buffers)
                 continue
 
-            if data.get("type") == "publish_error":
-                raise ConnectionError(f"AppSync refused the request: {data.get('errors', [])}")
+            refusal = stlv_chunking.publish_refusal(data)
+            if refusal is not None:
+                raise _dev_failure(
+                    f"AppSync refused the request, so nothing was run: {refusal}",
+                    hint="The usual cause is half an emoji in a text of the event, from a client "
+                    "that cut the text in the middle of one. Send the text whole.",
+                )
 
             # Check if this is a data message
             if data.get("type") == "data":
@@ -367,8 +365,11 @@ async def async_handler(event: object, context: object) -> object:
     try:
         response = await wait_for_response(ws, request_id, timeout=waits_until - time.time())
         timings["wait"] = int((time.time() - t_wait_start) * 1000)
-    except Exception as e:
+    except _InvocationError:
         # AppSync may refuse the other chunks of this request too: the next call must not read that
+        _drop_connection()
+        raise
+    except Exception as e:
         _drop_connection()
         raise _dev_failure(f"Error waiting for response: {e!s}") from e
 

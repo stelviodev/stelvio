@@ -3,16 +3,20 @@ from __future__ import annotations
 import asyncio
 import importlib
 import importlib.util
+import io
 import json
 import logging
 import os
+import signal
 import sys
+import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
+from contextvars import Context, copy_context
 from dataclasses import dataclass
-from functools import cached_property
+from functools import cache, cached_property
 from hashlib import sha256
 from pathlib import Path
 from types import ModuleType
@@ -83,7 +87,9 @@ if TYPE_CHECKING:
 logger = logging.getLogger("stelvio.aws.function")
 
 # Runner shuts down its default executor; dev handlers may remain blocked until CLI exit.
-_DEV_HANDLER_EXECUTOR = ThreadPoolExecutor(thread_name_prefix="stelvio-dev-handler")
+# One thread, as on Lambda: an installed package keeps what it opened, such as an sqlite connection
+# that only its own thread may use.
+_DEV_HANDLER_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="stelvio-dev-handler")
 
 
 @final
@@ -393,11 +399,12 @@ class Function(
                 handler_name=handler_name,
             )
 
+        # `copy_context`: Pulumi keeps its settings there
+        links, error = await _run_in_dev_worker(copy_context(), self._read_links)
         # Every failure needs a reply, or the stub waits the Function's whole timeout for one
-        try:
-            new_environ = await self._get_environment_for_bridge_event()
-        except Exception as e:
-            return _error_result(e)
+        if error is not None:
+            return _error_result(error)
+        new_environ, resources_code = links
         # Absent when the stub was deployed by an older Stelvio; not a dict only in a message
         # somebody else published. Only the stub's keys: nothing else in a bridge message may
         # reach the handler's env.
@@ -411,35 +418,15 @@ class Function(
         folder = self.config.folder_path
         add_paths = [str(project_root / folder)] if folder else []
 
-        with temporary_environment(new_environ, add_paths):
-            # Not only Exception: a handler file that exits, cancels or panics must not stop
-            # `stlv dev`. Nothing is awaited here, so a CancelledError is the file's own; only a
-            # KeyboardInterrupt is the user's Ctrl+C.
-            try:
-                _evict_project_modules(project_root)
-                _install_stlv_resources(self._stlv_resources_code)
-                module = _import_handler_module(self.config, project_root)
-                # Inside the env: LambdaContext reads the AWS_LAMBDA_* values when built
-                lambda_context = LambdaContext(**event["context"])
-            except KeyboardInterrupt:
-                raise
-            except BaseException as e:
-                return _error_result(e)
-            function = getattr(module, handler_function_name, None)
-            if function is None:
-                return _error_result(
-                    AttributeError(
-                        f"Handler function {handler_function_name!r} not found in "
-                        f"{project_root / handler_file}"
-                    )
-                )
-
-            start_time = time.perf_counter()
-            success, error = await asyncio.get_running_loop().run_in_executor(
-                _DEV_HANDLER_EXECUTOR, _run_handler, function, lambda_event, lambda_context
+        with temporary_environment(new_environ, add_paths), _terminal_streams_restored():
+            success, error, run_time = await _run_in_dev_worker(
+                self._dev_context,
+                _import_and_run_handler,
+                self.config,
+                project_root,
+                resources_code,
+                event,
             )
-            end_time = time.perf_counter()
-            run_time = end_time - start_time
 
         return BridgeInvocationResult(
             success_result=success,
@@ -450,6 +437,37 @@ class Function(
             status_code=success.get("statusCode", -1) if isinstance(success, dict) else -1,
             handler_name=handler_name,
         )
+
+    @cached_property
+    def _dev_context(self) -> Context:
+        """The context variables of this Function's code, such as decimal's precision. One for all
+        its calls, as in a warm Lambda: an installed package sets them once, when it is imported.
+        Not shared, or they would change what other Functions do."""
+        return Context()
+
+    def _read_links(
+        self,
+    ) -> tuple[tuple[dict[str, str], CodeType | None] | None, BaseException | None]:
+        """What one call gets from the links, and the error of one that failed. For the worker
+        thread, on a loop of its own, as a link runs the user's code: on the loop of `stlv dev` its
+        SystemExit would end that, and it could take Ctrl+C for an error of its own."""
+
+        async def read() -> tuple[dict[str, str], CodeType | None]:
+            return await self._get_environment_for_bridge_event(), self._stlv_resources_code
+
+        try:
+            # Not `asyncio.run`: it cancels every Output still running, and a link may keep one for
+            # the next call
+            loop = _links_loop()
+            reading = loop.create_task(read())
+            while not reading.done():
+                # asyncio raises these here once for each task they pass, such as those of an
+                # `Output.all`: left on the loop, the rest would fail the next calls
+                with suppress(SystemExit, KeyboardInterrupt):
+                    loop.run_until_complete(reading)
+            return reading.result(), None
+        except BaseException as e:
+            return None, e
 
     async def _get_environment_for_bridge_event(self) -> dict[str, str]:
         new_environ = {}
@@ -469,26 +487,12 @@ class Function(
             **FunctionEnvVarsRegistry.get_env_vars(self),
             **self.config.environment,
         }
-        futures = []
-        loop = asyncio.get_running_loop()
-
         for key, value in env_vars.items():
             if isinstance(value, str):
                 new_environ[key] = value
             elif isinstance(value, pulumi.Output):
-                future = loop.create_future()
-                futures.append(future)
-
-                def set_env_var(v: str, key: str = key, future: asyncio.Future = future) -> None:
-                    try:
-                        new_environ[key] = str(v)
-                        loop.call_soon_threadsafe(future.set_result, None)
-                    except Exception as e:
-                        loop.call_soon_threadsafe(future.set_exception, e)
-
-                value.apply(set_env_var)
-        if futures:
-            await asyncio.gather(*futures)
+                # Not `apply`: it never calls back for an Output that failed
+                new_environ[key] = str(await value.future())
         return new_environ
 
 
@@ -707,22 +711,103 @@ def _request_line(lambda_event: object) -> tuple[str, str]:
     return str(method), str(path)
 
 
-def _run_handler(
-    function: Callable[[object, LambdaContext], object], event: object, context: LambdaContext
-) -> tuple[object, BaseException | None]:
-    """Run in the worker thread. The error comes back as a value: raised through the await, a
-    handler's CancelledError would look like Ctrl+C and end `stlv dev`."""
+@cache
+def _links_loop() -> asyncio.AbstractEventLoop:
+    """The event loop the links are read on, for the dev worker thread only."""
+    return asyncio.new_event_loop()
+
+
+async def _run_in_dev_worker(call_context: Context, job: Callable, *args: object) -> tuple:
+    return await asyncio.get_running_loop().run_in_executor(
+        _DEV_HANDLER_EXECUTOR, call_context.run, job, *args
+    )
+
+
+def _import_and_run_handler(
+    config: FunctionConfig, project_root: Path, resources_code: CodeType | None, event: dict
+) -> tuple[object, BaseException | None, float]:
+    """One call: import the handler file and run its handler, both in this worker thread, as both
+    run in one thread on Lambda. On the main thread the file could stop the event loop of
+    `stlv dev`, and Ctrl+C would wait for the import. Returns the result, the error and the
+    handler's seconds. The error is a value: raised through the await, a CancelledError of the
+    file would look like Ctrl+C and end `stlv dev`."""
+    # Lambda's main thread has an event loop to get, a worker thread has none
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    result = error = started = None
     try:
-        return as_lambda_json(function(event, context)), None
+        with _signal_handlers_ignored():
+            _evict_project_modules(project_root)
+            _install_stlv_resources(resources_code)
+            module = _import_handler_module(config, project_root)
+        # In this `try`, as it fails on a context it can't read, and that needs a reply too
+        context = LambdaContext(**event["context"])
+        function = getattr(module, config.handler_function_name, None)
+        if function is None:
+            raise AttributeError(  # noqa: TRY301  # answered like the errors of the file
+                f"Handler function {config.handler_function_name!r} not found in "
+                f"{project_root / config.full_handler_python_path}"
+            )
+        started = time.perf_counter()
+        result = as_lambda_json(function(event.get("event", {}), context))
     except BaseException as e:
-        return None, e
+        error = e
+    finally:
+        run_time = 0.0 if started is None else time.perf_counter() - started
+        # What the handler printed into a stream of its own. Here, not on the main thread: a stream
+        # whose lock the handler still holds would block Ctrl+C there.
+        for stream in (sys.stdout, sys.stderr):
+            with suppress(Exception):  # None, or an object with only a `write`
+                stream.flush()
+        asyncio.set_event_loop(None)
+        # It can't be closed while a thread the file started runs it
+        with suppress(RuntimeError):
+            loop.close()
+    return result, error, run_time
+
+
+# One for all calls: an installed package that did `from signal import signal` keeps the function
+# of the call that first imported it
+_handler_file_loads = threading.Event()
+
+
+@contextmanager
+def _signal_handlers_ignored() -> Generator[None, None, None]:
+    """Let a handler file set its signal handlers, such as a graceful shutdown on SIGTERM, without
+    effect: Python takes them on the main thread only, where they would replace those of
+    `stlv dev`."""
+    set_handler = signal.signal
+    set_loop_handler = asyncio.SelectorEventLoop.add_signal_handler
+
+    def ignored() -> bool:
+        on_main_thread = threading.current_thread() is threading.main_thread()
+        return _handler_file_loads.is_set() and not on_main_thread
+
+    def signal_(signalnum: int, handler: object) -> object:
+        return signal.getsignal(signalnum) if ignored() else set_handler(signalnum, handler)
+
+    def add_signal_handler(
+        loop: asyncio.SelectorEventLoop, sig: int, callback: Callable, *args: object
+    ) -> None:
+        if not ignored():
+            set_loop_handler(loop, sig, callback, *args)
+
+    _handler_file_loads.set()
+    signal.signal = signal_
+    asyncio.SelectorEventLoop.add_signal_handler = add_signal_handler
+    try:
+        yield
+    finally:
+        _handler_file_loads.clear()
+        signal.signal = set_handler
+        asyncio.SelectorEventLoop.add_signal_handler = set_loop_handler
 
 
 @contextmanager
 def temporary_environment(
     new_environ: dict[str, str], add_paths: list[str]
 ) -> Generator[None, None, None]:
-    """Context manager to temporarily set environment variables and sys.path."""
+    """Set environment variables and sys.path for one call."""
     original_environ = os.environ.copy()
     original_path = sys.path.copy()
     try:
@@ -735,6 +820,60 @@ def temporary_environment(
         os.environ.clear()
         os.environ.update(original_environ)
         sys.path[:] = original_path
+
+
+# Held for good: a collected stream closes what it wraps, such as the terminal
+_held_streams = []
+
+
+@contextmanager
+def _terminal_streams_restored() -> Generator[None, None, None]:
+    """Undo what a handler file did to sys.stdout and sys.stderr, for one call."""
+    originals = {name: getattr(sys, name) for name in ("stdout", "stderr")}
+    filenos = {name: _fileno(stream) for name, stream in originals.items()}
+    # A detached stream forgets these
+    settings = {
+        name: {
+            "buffer": stream.buffer,
+            "encoding": stream.encoding,
+            "errors": stream.errors,
+            "line_buffering": stream.line_buffering,
+            "write_through": stream.write_through,
+        }
+        for name, stream in originals.items()
+        if isinstance(stream, io.TextIOWrapper)
+    }
+    finished = False
+    try:
+        yield
+        finished = True
+    finally:
+        for name, original in originals.items():
+            replaced = getattr(sys, name, None)
+            if not finished:
+                # Ctrl+C, and the handler may still print: closing its stream here waits for it
+                _held_streams.append(replaced)
+            # Not every replacement: a log file has to close, and an object of the file's own
+            # class keeps its whole module alive
+            elif replaced is not original and isinstance(replaced, io.IOBase):
+                fileno = _fileno(replaced)
+                if fileno is not None and fileno in filenos.values():
+                    _held_streams.append(replaced)
+            detached = name in settings and _is_detached(original)
+            setattr(sys, name, io.TextIOWrapper(**settings[name]) if detached else original)
+
+
+def _fileno(stream: object) -> int | None:
+    with suppress(Exception):  # None, closed, in memory, or a class with only a `write`
+        return stream.fileno()
+    return None
+
+
+def _is_detached(stream: io.TextIOWrapper) -> bool:
+    try:
+        return stream.buffer is None
+    except ValueError:
+        return True
 
 
 def _evict_project_modules(project_root: Path) -> None:

@@ -6,6 +6,7 @@ import json
 import selectors
 import signal
 import sys
+from contextlib import suppress
 from pathlib import Path
 from threading import Event, get_ident
 
@@ -15,6 +16,61 @@ from stelvio.aws.function.config import FunctionConfig
 from stelvio.aws.function.function import Function
 from stelvio.bridge.local import listener
 from stelvio.bridge.remote.infrastructure import AppSyncResource
+
+HANDLER_FILES = {
+    "import": "from __main__ import blocked_handler\nblocked_handler(None, None)\n",
+    # Such as a graceful shutdown for Lambda. Not a reason to miss the user's Ctrl+C.
+    "own_signal_handlers": (
+        "import signal\n"
+        "from __main__ import blocked_handler as main\n"
+        "for number in (signal.SIGTERM, signal.SIGINT):\n"
+        "    signal.signal(number, lambda *_: None)\n"
+    ),
+    # A timeout of the handler's own. Its handler is not set, and an alarm without one ends
+    # the process.
+    "own_alarm": (
+        "import os, signal, subprocess, sys, time\n"
+        "from __main__ import blocked_handler\n"
+        "signal.signal(signal.SIGALRM, lambda *_: None)\n"
+        "def main(event, context):\n"
+        "    signal.setitimer(signal.ITIMER_REAL, 0.05)\n"
+        "    time.sleep(0.2)\n"
+        # A program the handler starts must not inherit an ignored alarm
+        "    check = 'import signal; assert not signal.getsignal(signal.SIGALRM)'\n"
+        "    if subprocess.run([sys.executable, '-c', check]).returncode:\n"
+        "        print('A program the handler started ignores SIGALRM', flush=True)\n"
+        "        os._exit(1)\n"
+        "    blocked_handler(event, context)\n"
+    ),
+    # Such as a class that sends prints to a log service, one line at a time
+    "locked_stream": (
+        "import sys, threading\n"
+        "class ToLog:\n"
+        "    lock = threading.Lock()\n"
+        "    def write(self, text):\n"
+        "        with self.lock:\n"
+        "            print('HANDLER_STARTED', file=sys.__stdout__, flush=True)\n"
+        "            threading.Event().wait()\n"
+        "    def flush(self):\n        with self.lock:\n            pass\n"
+        "sys.stdout = ToLog()\n"
+        "def main(event, context):\n    print('order')\n"
+    ),
+    # Prints into a pipe that is full, as nothing reads it
+    "full_pipe": (
+        "import os, sys\n"
+        "sys.stdout = open(os.pipe()[1], 'w')\n"
+        "def main(event, context):\n"
+        "    print('HANDLER_STARTED', file=sys.__stdout__, flush=True)\n"
+        "    while True:\n        print('x' * 1000, flush=True)\n"
+    ),
+}
+for stream in ("stdout", "stderr"):
+    HANDLER_FILES[f"detached_{stream}"] = (
+        "import io, sys\n"
+        "from __main__ import blocked_handler as main\n"
+        f"sys.{stream} = io.TextIOWrapper(sys.{stream}.detach(), encoding='utf-8')\n"
+    )
+HANDLER_FILE = "from __main__ import blocked_handler as main\n"
 
 handler_started = Event()
 interrupt_phase = sys.argv[1]
@@ -65,6 +121,10 @@ async def connect(_config):
 
 
 async def handler_environment():
+    if interrupt_phase == "links":
+        print("HANDLER_STARTED", flush=True)
+        with suppress(BaseException):  # a link's own code may take Ctrl+C for its error
+            await asyncio.Future()
     return {}
 
 
@@ -101,7 +161,7 @@ if __name__ == "__main__":
 
     # Bypass deployment plumbing, exercising the real handler import, context and executor.
     project_root.joinpath("blocked.py").write_text(
-        "from __main__ import blocked_handler as main\n"
+        HANDLER_FILES.get(interrupt_phase, HANDLER_FILE)
     )
     function_module = importlib.import_module("stelvio.aws.function.function")
     function_module.get_project_root = lambda: project_root
