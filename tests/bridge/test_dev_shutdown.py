@@ -16,7 +16,7 @@ import pytest
 from stelvio.bridge.local import listener
 
 
-@pytest.mark.parametrize("interrupt_phase", ["parent", "worker"])
+@pytest.mark.parametrize("interrupt_phase", ["parent", "import", "own_signal_handlers", "worker"])
 def test_cli_interrupt_exits_with_blocked_handler(interrupt_phase, tmp_path):
     if interrupt_phase == "worker" and not hasattr(signal, "pthread_kill"):
         pytest.skip("Thread-directed signals require pthread_kill")
@@ -47,8 +47,8 @@ def test_cli_interrupt_exits_with_blocked_handler(interrupt_phase, tmp_path):
                     assert chunk, "Child closed stdout before readiness"
                     output += chunk
 
-            shutdown_deadline = time.monotonic() + (1 if interrupt_phase == "parent" else 5)
-            if interrupt_phase == "parent":
+            shutdown_deadline = time.monotonic() + (5 if interrupt_phase == "worker" else 1)
+            if interrupt_phase != "worker":
                 child.send_signal(signal.SIGINT)
             if interrupt_phase == "worker":
                 child.stdin.write(b"\n")

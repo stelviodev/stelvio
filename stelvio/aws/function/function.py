@@ -6,11 +6,13 @@ import importlib.util
 import json
 import logging
 import os
+import signal
 import sys
+import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from functools import cached_property
 from hashlib import sha256
@@ -396,6 +398,7 @@ class Function(
         # Every failure needs a reply, or the stub waits the Function's whole timeout for one
         try:
             new_environ = await self._get_environment_for_bridge_event()
+            resources_code = self._stlv_resources_code  # here, as it reads the links too
         except BaseException as e:
             # Ctrl+C cancels this task, and the second one is a KeyboardInterrupt. What else gets
             # here is a link's own, a SystemExit or CancelledError too.
@@ -416,34 +419,14 @@ class Function(
         add_paths = [str(project_root / folder)] if folder else []
 
         with temporary_environment(new_environ, add_paths):
-            # Not only Exception: a handler file that exits, cancels or panics must not stop
-            # `stlv dev`. Nothing is awaited here, so a CancelledError is the file's own; only a
-            # KeyboardInterrupt is the user's Ctrl+C.
-            try:
-                _evict_project_modules(project_root)
-                _install_stlv_resources(self._stlv_resources_code)
-                module = _import_handler_module(self.config, project_root)
-                # Inside the env: LambdaContext reads the AWS_LAMBDA_* values when built
-                lambda_context = LambdaContext(**event["context"])
-            except KeyboardInterrupt:
-                raise
-            except BaseException as e:
-                return _error_result(e)
-            function = getattr(module, handler_function_name, None)
-            if function is None:
-                return _error_result(
-                    AttributeError(
-                        f"Handler function {handler_function_name!r} not found in "
-                        f"{project_root / handler_file}"
-                    )
-                )
-
-            start_time = time.perf_counter()
-            success, error = await asyncio.get_running_loop().run_in_executor(
-                _DEV_HANDLER_EXECUTOR, _run_handler, function, lambda_event, lambda_context
+            success, error, run_time = await asyncio.get_running_loop().run_in_executor(
+                _DEV_HANDLER_EXECUTOR,
+                _import_and_run_handler,
+                self.config,
+                project_root,
+                resources_code,
+                event,
             )
-            end_time = time.perf_counter()
-            run_time = end_time - start_time
 
         return BridgeInvocationResult(
             success_result=success,
@@ -697,15 +680,62 @@ def _request_line(lambda_event: object) -> tuple[str, str]:
     return str(method), str(path)
 
 
-def _run_handler(
-    function: Callable[[object, LambdaContext], object], event: object, context: LambdaContext
-) -> tuple[object, BaseException | None]:
-    """Run in the worker thread. The error comes back as a value: raised through the await, a
-    handler's CancelledError would look like Ctrl+C and end `stlv dev`."""
+def _import_and_run_handler(
+    config: FunctionConfig, project_root: Path, resources_code: CodeType | None, event: dict
+) -> tuple[object, BaseException | None, float]:
+    """One call: import the handler file and run its handler, both in this worker thread, as both
+    run in one thread on Lambda. On the main thread the file could stop the event loop of
+    `stlv dev`, and Ctrl+C would wait for the import. Returns the result, the error and the
+    handler's seconds. The error is a value: raised through the await, a CancelledError of the
+    file would look like Ctrl+C and end `stlv dev`."""
+    # Lambda's main thread has an event loop to get, a worker thread has none
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    result = error = started = None
     try:
-        return as_lambda_json(function(event, context)), None
+        with _signal_handlers_ignored():
+            _evict_project_modules(project_root)
+            _install_stlv_resources(resources_code)
+            module = _import_handler_module(config, project_root)
+        # Built here, not by the caller: it reads the AWS_LAMBDA_* values of the call's env
+        context = LambdaContext(**event["context"])
+        function = getattr(module, config.handler_function_name, None)
+        if function is None:
+            raise AttributeError(  # noqa: TRY301  # answered like the errors of the file
+                f"Handler function {config.handler_function_name!r} not found in "
+                f"{project_root / config.full_handler_python_path}"
+            )
+        started = time.perf_counter()
+        result = as_lambda_json(function(event.get("event", {}), context))
     except BaseException as e:
-        return None, e
+        error = e
+    finally:
+        run_time = 0.0 if started is None else time.perf_counter() - started
+        asyncio.set_event_loop(None)
+        # It can't be closed while a thread the file started runs it
+        with suppress(RuntimeError):
+            loop.close()
+    return result, error, run_time
+
+
+@contextmanager
+def _signal_handlers_ignored() -> Generator[None, None, None]:
+    """Let a handler file set its signal handlers, such as a graceful shutdown on SIGTERM, without
+    effect: Python takes them on the main thread only, where they would replace those of
+    `stlv dev`."""
+    set_handler = signal.signal
+
+    def ignore(signalnum: int, handler: object) -> object:
+        # A module that did `from signal import signal` during the import keeps this function
+        if threading.current_thread() is threading.main_thread():
+            return set_handler(signalnum, handler)
+        return signal.getsignal(signalnum)
+
+    signal.signal = ignore
+    try:
+        yield
+    finally:
+        signal.signal = set_handler
 
 
 @contextmanager

@@ -5,6 +5,7 @@ import asyncio
 import io
 import json
 import re
+import signal
 import sys
 import time
 from collections import defaultdict
@@ -432,12 +433,77 @@ def test_terminal_names_a_request_it_cannot_write(dev, monkeypatch, status, show
     ]
 
 
-def test_ctrl_c_during_the_import_of_a_handler_file_is_not_the_files_error(dev):
-    """Python raises the second Ctrl+C right where the code runs."""
-    dev.deploy("raise KeyboardInterrupt\n")
+@mark.parametrize(
+    ("source", "message"),
+    [
+        param(
+            "import asyncio\nasyncio.get_event_loop().stop()\nraise ValueError('boom')\n",
+            "boom",
+            id="stops_the_loop",
+        ),
+        param(
+            "import asyncio\nasyncio.current_task().cancel()\n",
+            "no running event loop",
+            id="cancels_the_task",
+        ),
+        param("raise KeyboardInterrupt('boom')\n", "boom", id="keyboard_interrupt"),
+        param(
+            "def __getattr__(name):\n    raise ValueError(f'no {name}')\n",
+            "no main",
+            id="module_getattr",
+        ),
+    ],
+)
+def test_handler_file_that_fails_gets_a_reply_every_time(dev, source, message):
+    dev.deploy(source)
 
-    with raises(KeyboardInterrupt):
-        dev.call({"job": "nightly"})
+    for _ in range(2):
+        with raises(Exception, match=f"^{message}$"):
+            dev.call({"job": "nightly"})
+
+
+@mark.parametrize("run", ["asyncio.run", "asyncio.get_event_loop().run_until_complete"])
+@mark.parametrize("where", ["import", "handler"])
+def test_handler_runs_a_coroutine_as_on_lambda(invoke, run, where):
+    at_import, in_handler = (f"{run}(load())", "") if where == "import" else ("", f"{run}(load())")
+    source = (
+        "import asyncio\nloaded = []\n"
+        "async def load():\n    loaded.append('orders')\n"
+        f"{at_import}\n"
+        f"def main(event, context):\n    {in_handler}\n    return loaded\n"
+    )
+
+    assert invoke(source, {}) == ["orders"]
+
+
+def test_package_first_imported_by_a_handler_file_can_set_signals_later(
+    invoke, tmp_path_factory, monkeypatch
+):
+    """`stlv dev` keeps an installed package for its life, and may use it itself."""
+    packages = tmp_path_factory.mktemp("site-packages")
+    (packages / "graceful.py").write_text("from signal import signal\n")
+    monkeypatch.syspath_prepend(packages)
+    invoke("import graceful\ndef main(event, context):\n    return None\n", {})
+    package = sys.modules.pop("graceful")
+    before = signal.getsignal(signal.SIGTERM)
+
+    try:
+        assert package.signal(signal.SIGTERM, signal.SIG_IGN) == before
+        assert signal.getsignal(signal.SIGTERM) == signal.SIG_IGN
+    finally:
+        signal.signal(signal.SIGTERM, before)
+
+
+def test_handler_that_leaves_its_loop_running_in_a_thread_gets_its_answer(invoke):
+    source = (
+        "import asyncio, threading\n"
+        "loop = asyncio.get_event_loop()\n"
+        "threading.Thread(target=loop.run_forever, daemon=True).start()\n"
+        "def main(event, context):\n"
+        "    return asyncio.run_coroutine_threadsafe(asyncio.sleep(0, 'done'), loop).result(2)\n"
+    )
+
+    assert invoke(source, {}) == "done"
 
 
 def test_link_that_fails_at_call_time_fails_the_lambda(dev, capsys):

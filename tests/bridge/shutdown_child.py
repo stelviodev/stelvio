@@ -16,6 +16,18 @@ from stelvio.aws.function.function import Function
 from stelvio.bridge.local import listener
 from stelvio.bridge.remote.infrastructure import AppSyncResource
 
+HANDLER_FILES = {
+    "import": "from __main__ import blocked_handler\nblocked_handler(None, None)\n",
+    # Such as a graceful shutdown for Lambda. Not a reason to miss the user's Ctrl+C.
+    "own_signal_handlers": (
+        "import signal\n"
+        "from __main__ import blocked_handler as main\n"
+        "for number in (signal.SIGTERM, signal.SIGINT):\n"
+        "    signal.signal(number, lambda *_: None)\n"
+    ),
+}
+HANDLER_FILE = "from __main__ import blocked_handler as main\n"
+
 handler_started = Event()
 interrupt_phase = sys.argv[1]
 project_root = Path(sys.argv[2])
@@ -101,7 +113,7 @@ if __name__ == "__main__":
 
     # Bypass deployment plumbing, exercising the real handler import, context and executor.
     project_root.joinpath("blocked.py").write_text(
-        "from __main__ import blocked_handler as main\n"
+        HANDLER_FILES.get(interrupt_phase, HANDLER_FILE)
     )
     function_module = importlib.import_module("stelvio.aws.function.function")
     function_module.get_project_root = lambda: project_root
