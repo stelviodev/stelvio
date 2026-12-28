@@ -1344,6 +1344,33 @@ def test_second_ctrl_c_quits_and_keeps_the_state_and_the_lock(
     assert advice.endswith(": stlv unlock dev")
 
 
+@fixture
+def ctrl_c_ignored():
+    before = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    yield
+    signal.signal(signal.SIGINT, before)
+
+
+def test_run_that_was_started_to_ignore_ctrl_c_goes_on_ignoring_it(
+    ctrl_c_ignored, stlv, home, pulumi
+) -> None:
+    """A script starts `stlv deploy dev --yes &` that way."""
+
+    def script(stack: FakeStack) -> None:
+        _ctrl_c()
+        _ctrl_c()
+        stack.save("orders")
+
+    pulumi.script = script
+
+    result = stlv(*DEPLOY)
+
+    assert result.exit_code == 0
+    assert "Stopping" not in result.output
+    assert resource_names(home.files[STATE]) == ["orders"]
+    assert LOCK not in home.files
+
+
 def test_second_ctrl_c_does_not_wait_for_a_background_save(stlv, home, pulumi) -> None:
     def script(stack: FakeStack) -> None:
         stack.save("orders")

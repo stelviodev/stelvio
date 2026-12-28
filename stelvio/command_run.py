@@ -623,7 +623,10 @@ class CommandRun:
         if self._push_thread is not None:
             return  # Already running
 
-        self._previous_ctrl_c_handler = signal.signal(signal.SIGINT, self._on_ctrl_c)
+        self._previous_ctrl_c_handler = signal.getsignal(signal.SIGINT)
+        # A script's `&` starts a command with Ctrl-C ignored: it is meant for something else.
+        if self._previous_ctrl_c_handler != signal.SIG_IGN:
+            signal.signal(signal.SIGINT, self._on_ctrl_c)
         self._unsaved = True
 
         self._push_stop = threading.Event()
