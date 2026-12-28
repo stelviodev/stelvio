@@ -808,8 +808,7 @@ def _delete_route53_zone(session: boto3.Session, r: DiscoveredResource) -> None:
     client = session.client("route53")
     zone_id = r.arn.rsplit("/", 1)[-1]
     paginator = client.get_paginator("list_resource_record_sets")
-    # A zone that stays is found again by the next cleanup; a delegation to a deleted zone
-    # would answer for a name nobody holds.
+    # A zone that stays is found again by the next cleanup, together with its delegation.
     for page in paginator.paginate(HostedZoneId=os.environ["STLV_TEST_DNS_ZONE_ID"]):
         if any((rrs["Name"], rrs["Type"]) == (r.name, "NS") for rrs in page["ResourceRecordSets"]):
             raise RuntimeError(f"kept, the test zone still delegates {r.name} to it")
