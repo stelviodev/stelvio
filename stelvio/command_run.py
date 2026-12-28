@@ -87,6 +87,7 @@ from stelvio.home import Home
 from stelvio.project import get_dot_stelvio_dir, get_project_root, get_user_env
 from stelvio.provider import ProviderStore, aws_default_tags
 from stelvio.pulumi import get_stelvio_config_dir
+from stelvio.state_ops import last_saved_at, resources_being_created
 
 logger = logging.getLogger(__name__)
 
@@ -191,9 +192,12 @@ def _invalid_environment_message(env: str, username: str | None, environments: l
 
 @dataclass(frozen=True)
 class Unlocked:
-    """What an unlock found."""
+    """What the next run goes on from."""
 
+    app_name: str
     saved_from: str | None  # the folder whose kept state it saved to storage
+    last_saved_at: str | None  # ISO time; None without a state
+    being_created: list[str]  # URNs AWS may hold and the state doesn't
 
 
 def unlock(env: str, *, force: bool = False) -> Unlocked | None:
@@ -221,7 +225,13 @@ def unlock(env: str, *, force: bool = False) -> Unlocked | None:
             home.write_file(update_key, update_path)
 
     home.delete_file(LOCK_KEY.format(app=ctx.name, env=env))
-    return Unlocked(saved_from=_relative(workdir) if saved else None)
+    state = _read_json(home, STATE_KEY.format(app=ctx.name, env=env)) or {}
+    return Unlocked(
+        app_name=ctx.name,
+        saved_from=_relative(workdir) if saved else None,
+        last_saved_at=last_saved_at(state),
+        being_created=resources_being_created(state),
+    )
 
 
 def _save_kept_state(  # noqa: PLR0913

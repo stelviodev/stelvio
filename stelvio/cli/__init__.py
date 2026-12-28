@@ -22,6 +22,7 @@ from rich.logging import RichHandler
 from rich.markup import escape
 
 from stelvio.cli.commands import (
+    format_local_time,
     run_deploy,
     run_destroy,
     run_dev,
@@ -101,16 +102,6 @@ _REPORTED_ERRORS = (
 )
 
 
-def _format_lock_time(created: str) -> str:
-    """Format ISO timestamp to local time for display."""
-    try:
-        dt = datetime.fromisoformat(created)
-        local_dt = dt.astimezone()  # Convert to local timezone
-        return local_dt.strftime("%Y-%m-%d %H:%M:%S")
-    except ValueError:
-        return created
-
-
 def _validate_exclusive_flags(json_output: bool, stream_output: bool) -> None:
     if json_output and stream_output:
         raise StelvioValidationError("--json and --stream are mutually exclusive.")
@@ -173,7 +164,7 @@ def _handle_cli_error(
             operation=operation, env=env, error=error, exit_code=code, stream=stream_output
         )
     elif isinstance(error, StateLockedError):
-        lock_time = _format_lock_time(error.created)
+        lock_time = format_local_time(error.created)
         console.print("\n[bold red]✗ State is locked[/bold red]")
         console.print(
             f"  Environment '{error.env}' is locked by '[cyan]{error.command}[/cyan]' "
@@ -490,17 +481,7 @@ def unlock(env: str | None, force: bool) -> None:
     ensure_pulumi()
     try:
         env = determine_env(env)
-        unlocked = run_unlock(env, force=force)
-        if unlocked is None:
-            console.print(f"[yellow]No lock found for environment '{env}'[/yellow]")
-            return
-        console.print(f"[bold green]✓[/bold green] '{env}' unlocked", highlight=False)
-        if unlocked.saved_from:
-            console.print(
-                f"  Its state is saved from {unlocked.saved_from}, which can be deleted now.",
-                highlight=False,
-                soft_wrap=True,
-            )
+        run_unlock(env, force=force)
     except (*_REPORTED_ERRORS, UnlockStoppedError) as e:
         _handle_cli_error(e)
 

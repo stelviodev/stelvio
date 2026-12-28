@@ -582,8 +582,8 @@ def test_unlock_saves_the_kept_state_and_the_next_deploy_starts_from_it(
 
     assert result.exit_code == 0
     assert result.output.splitlines()[-2:] == [
-        "✓ 'dev' unlocked",
-        f"  Its state is saved from .stelvio/{folder.name}, which can be deleted now.",
+        "✓ 'dev' unlocked.",
+        f"  It was kept in .stelvio/{folder.name}, which can be deleted now.",
     ]
     assert LOCK not in home.files
     assert resource_names(home.files[STATE]) == ["orders", "emails"]
@@ -640,7 +640,7 @@ def test_forced_unlock_without_the_folder_goes_on_from_the_saved_state(stlv, hom
     result = stlv("unlock", "dev", "--force")
 
     assert result.exit_code == 0
-    assert result.output.splitlines()[-1] == "✓ 'dev' unlocked"
+    assert result.output.splitlines()[-1] == "✓ 'dev' unlocked."
     assert home.files == {STATE: state_json("orders").encode()}
 
 
@@ -716,6 +716,70 @@ def test_unlock_without_a_lock_ignores_an_old_folder(stlv, home, pulumi) -> None
     assert result.exit_code == 0
     assert result.output.splitlines()[-1] == "No lock found for environment 'dev'"
     assert resource_names(home.files[STATE]) == ["invoices"]
+
+
+@fixture
+def two_hours_ahead_of_utc(monkeypatch):
+    with monkeypatch.context() as patch:
+        patch.setenv("TZ", "UTC-2")
+        time.tzset()
+        yield
+    time.tzset()
+
+
+CHECK_AWS = "  Check AWS. If it exists, delete it before you deploy, or you may get a second one."
+
+
+def test_unlock_says_when_the_kept_state_was_saved_and_what_was_being_created(
+    stlv, home, pulumi, project, two_hours_ahead_of_utc
+) -> None:
+    home.fail("write", "state/", ConnectionError("network down"), once=True)
+    pulumi.script = lambda stack: stack.save(
+        "orders",
+        creating=["shop-dev-emails", "invoices"],
+        saved_at="2026-12-28T12:03:12.123456789Z",
+    )
+    stlv(*DEPLOY)
+    [folder] = _work_folders(project)
+
+    result = stlv("unlock", "dev")
+
+    assert result.output.splitlines()[-5:] == [
+        "✓ 'dev' unlocked. Its state was last saved at 2026-12-28 14:03:12.",
+        f"  It was kept in .stelvio/{folder.name}, which can be deleted now.",
+        "⚠ Was being created when the run stopped: emails (SQS Queue)",
+        "⚠ Was being created when the run stopped: invoices (SQS Queue)",
+        CHECK_AWS,
+    ]
+
+
+def test_forced_unlock_says_the_same_of_the_state_in_storage(
+    stlv, home, two_hours_ahead_of_utc
+) -> None:
+    home.files[LOCK] = _lock_of_another_machine()
+    home.files[STATE] = state_json(
+        "orders", creating=["emails"], saved_at="2026-12-28T12:03:12.123456789Z"
+    ).encode()
+
+    result = stlv("unlock", "dev", "--force")
+
+    assert result.output.splitlines()[-3:] == [
+        "✓ 'dev' unlocked. Its state was last saved at 2026-12-28 14:03:12.",
+        "⚠ Was being created when the run stopped: emails (SQS Queue)",
+        CHECK_AWS,
+    ]
+
+
+def test_unlock_does_not_warn_of_resources_that_were_being_changed_or_deleted(stlv, home) -> None:
+    state = json.loads(state_json("orders", creating=["orders", "emails"]))
+    updating, deleting = state["checkpoint"]["latest"]["pending_operations"]
+    updating["type"], deleting["type"] = "updating", "deleting"
+    home.files[LOCK] = _lock_of_another_machine()
+    home.files[STATE] = json.dumps(state).encode()
+
+    result = stlv("unlock", "dev", "--force")
+
+    assert result.output.splitlines()[-1] == "✓ 'dev' unlocked."
 
 
 # --- Update records ---

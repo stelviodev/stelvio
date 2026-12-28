@@ -26,8 +26,9 @@ def _urn(name: str) -> str:
     return f"urn:pulumi:dev::shop::{_TYPE}::{name}"
 
 
-def state_json(*names: str) -> str:
-    """A state file as Pulumi writes it, holding one queue per name."""
+def state_json(*names: str, creating: Iterable[str] = (), saved_at: str | None = None) -> str:
+    """A state file as Pulumi writes it, holding one queue per name, and an unfinished creation
+    per name in `creating`."""
     stack = {
         "urn": "urn:pulumi:dev::shop::pulumi:pulumi:Stack::shop-dev",
         "type": "pulumi:pulumi:Stack",
@@ -35,7 +36,15 @@ def state_json(*names: str) -> str:
     queues = [
         {"urn": _urn(name), "type": _TYPE, "id": name, "parent": stack["urn"]} for name in names
     ]
-    return json.dumps({"version": 3, "checkpoint": {"latest": {"resources": [stack, *queues]}}})
+    latest: dict = {"resources": [stack, *queues]}
+    if creating:
+        latest["pending_operations"] = [
+            {"type": "creating", "resource": {"urn": _urn(name), "type": _TYPE}}
+            for name in creating
+        ]
+    if saved_at:
+        latest["manifest"] = {"time": saved_at}
+    return json.dumps({"version": 3, "checkpoint": {"latest": latest}})
 
 
 def resource_names(state: str | bytes) -> list[str]:
@@ -187,9 +196,9 @@ class FakeStack:
     def resources(self) -> list[str]:
         return resource_names(self.state_file.read_text())
 
-    def save(self, *names: str) -> None:
+    def save(self, *names: str, creating: Iterable[str] = (), saved_at: str | None = None) -> None:
         """Write the state file, as Pulumi does while it works."""
-        self.state_file.write_text(state_json(*names))
+        self.state_file.write_text(state_json(*names, creating=creating, saved_at=saved_at))
 
     def finish(self, name: str) -> None:
         """Send the event of a finished resource."""

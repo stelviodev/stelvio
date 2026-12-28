@@ -2,6 +2,7 @@ import logging
 import os
 import traceback
 from contextlib import AbstractContextManager, nullcontext
+from datetime import datetime
 from typing import NoReturn
 
 from pulumi.automation import CommandError
@@ -21,7 +22,7 @@ from stelvio.cli.json_output import (
     stream_writer,
 )
 from stelvio.cli.state_rendering import format_state_tree_lines
-from stelvio.command_run import CommandRun, Unlocked, unlock
+from stelvio.command_run import CommandRun, unlock
 from stelvio.provider import ProviderStore
 from stelvio.pulumi import _show_simple_error, print_operation_header
 from stelvio.rich_deployment_handler import RichDeploymentHandler
@@ -42,6 +43,16 @@ from stelvio.state_ops import (
 
 console = Console()
 logger = logging.getLogger(__name__)
+
+
+def format_local_time(iso_time: str) -> str:
+    """Format ISO timestamp to local time for display."""
+    try:
+        dt = datetime.fromisoformat(iso_time)
+        local_dt = dt.astimezone()  # Convert to local timezone
+        return local_dt.strftime("%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return iso_time
 
 
 def _clean_stale_caches() -> None:
@@ -441,10 +452,38 @@ def run_destroy(
         )
 
 
-def run_unlock(env: str, *, force: bool = False) -> Unlocked | None:
-    """Returns None if there was no lock."""
+def run_unlock(env: str, *, force: bool = False) -> None:
     with _loading():
-        return unlock(env, force=force)
+        unlocked = unlock(env, force=force)
+    if unlocked is None:
+        console.print(f"[yellow]No lock found for environment '{env}'[/yellow]")
+        return
+
+    saved = unlocked.last_saved_at
+    saved_at = f" Its state was last saved at {format_local_time(saved)}." if saved else ""
+    console.print(f"[bold green]✓[/bold green] '{env}' unlocked.{saved_at}", highlight=False)
+    if unlocked.saved_from:
+        console.print(
+            f"  It was kept in {unlocked.saved_from}, which can be deleted now.",
+            highlight=False,
+            soft_wrap=True,
+        )
+    # Named as `deploy` names them in its own warning.
+    describe = RichDeploymentHandler(
+        unlocked.app_name, env, "refresh", live_enabled=False
+    ).describe_urn
+    for urn in unlocked.being_created:
+        console.print(
+            "[bold yellow]⚠[/bold yellow] Was being created when the run stopped: "
+            f"{escape(describe(urn))}",
+            highlight=False,
+            soft_wrap=True,
+        )
+    if unlocked.being_created:
+        console.print(
+            "  Check AWS. If it exists, delete it before you deploy, or you may get a second one.",
+            soft_wrap=True,
+        )
 
 
 def run_outputs(

@@ -268,6 +268,19 @@ def _pending_operation_urn(operation: dict) -> str | None:
     return None
 
 
+def resources_being_created(state: dict) -> list[str]:
+    """URNs of the resources whose creation was cut off: AWS may have made them, and the state
+    doesn't hold them."""
+    operations = (_get_deployment(state) or {}).get("pending_operations") or []
+    urns = [_pending_operation_urn(op) for op in operations if op.get("type") == "creating"]
+    return [urn for urn in urns if urn]
+
+
+def last_saved_at(state: dict) -> str | None:
+    """ISO time of Pulumi's last write to the state."""
+    return ((_get_deployment(state) or {}).get("manifest") or {}).get("time")
+
+
 def remove_resource(state: dict, urn: str) -> list[Mutation]:
     """Remove resource from state and return mutations applied.
 

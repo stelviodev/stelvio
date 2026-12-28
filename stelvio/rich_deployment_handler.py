@@ -483,7 +483,11 @@ class RichDeploymentHandler:
             clean_message = (
                 "A previous deploy appears to have been interrupted while creating this resource."
             )
-            hint = "Run `stlv state repair` to clear stale pending operations."
+            # The check comes first: the repair drops the only trace of the resource.
+            hint = (
+                "Check AWS for a copy Stelvio doesn't know, "
+                f"then run `stlv state repair -e {self.environment}`."
+            )
 
         warning_key = (clean_urn, clean_message, hint)
         if warning_key in self._seen_warnings:
