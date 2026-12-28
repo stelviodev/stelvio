@@ -275,3 +275,18 @@ def test_request_whose_caller_gave_up_is_skipped(dev, project_cwd, capsys):
     out = capsys.readouterr().out
     assert "Skipped a request" in out
     assert "clock" in out
+
+
+def test_error_that_has_no_text_still_fails_the_lambda(invoke, capsys):
+    source = (
+        "class OrderError(Exception):\n"
+        "    def __str__(self):\n"
+        "        return self.missing\n"
+        "def main(event, context):\n    raise OrderError\n"
+    )
+
+    with raises(Exception, match=r"^<exception str\(\) failed>$") as error:
+        invoke(source, {"job": "nightly"})
+
+    assert type(error.value).__name__ == "OrderError"
+    assert "OrderError: <exception str() failed>" in capsys.readouterr().out

@@ -98,6 +98,14 @@ async def publish_to_channel(
     )
 
 
+def _error_text(error: BaseException) -> str:
+    """`str(error)`; an exception class whose own `__str__` fails must not cost the reply."""
+    try:
+        return str(error)
+    except Exception:
+        return "<exception str() failed>"  # what `traceback` prints for it
+
+
 async def publish(  # noqa: PLR0913
     result: BridgeInvocationResult,
     ws: websockets.WebSocketClientProtocol,
@@ -121,7 +129,7 @@ async def publish(  # noqa: PLR0913
         response = {
             "requestId": request_id,
             "success": False,
-            "error": str(result.error_result),
+            "error": _error_text(result.error_result),
             "errorType": type(result.error_result).__name__,
             "stackTrace": traceback.format_exception(
                 type(result.error_result), result.error_result, result.error_result.__traceback__
@@ -157,7 +165,7 @@ def log_invocation(result: BridgeInvocationResult) -> None:
             highlight=False,
         )
 
-        console.print(f"[red]{escape(str(result.error_result))}[/red]")
+        console.print(f"[red]{escape(_error_text(result.error_result))}[/red]")
         tb_lines = traceback.format_exception(
             type(result.error_result), result.error_result, result.error_result.__traceback__
         )
