@@ -86,6 +86,6 @@ def test_integration_runner_uses_default_workers_forwards_args_and_merges_output
     assert sorted(commands) == sorted(
         [
             _expected_command(tier, workers, user_args)
-            for tier, workers in zip(_TIERS, (11, 4, 7, 3), strict=True)
+            for tier, workers in zip(_TIERS, (10, 4, 7, 3), strict=True)
         ]
     )

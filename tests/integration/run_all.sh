@@ -4,7 +4,7 @@
 # This file is the single source of truth for default worker counts. Counts are
 # chosen so tests divide evenly across workers with no straggler left running
 # alone at the end. Adjust these defaults when adding or removing tests:
-#   integration       — 187 tests / 11 workers (VPC-creating cases moved out)
+#   integration       — 190 tests / 10 workers (VPC-creating cases moved out)
 #   integration_vpc   —  11 tests /  4 workers (account VPC quota is 10,
 #                       including the default VPC)
 #   integration_cf    —  14 tests /  7 workers
@@ -23,7 +23,7 @@ COMMON_ARGS=(-v --tb=short)
 USER_ARGS=()
 INTEGRATION_DIR="tests/integration"
 
-INTEGRATION_WORKERS=11
+INTEGRATION_WORKERS=10
 VPC_WORKERS=4
 CLOUDFRONT_WORKERS=7
 DNS_WORKERS=3
@@ -84,7 +84,7 @@ run_tier() {
     pids+=($!)
 }
 
-# Standard tier — 11 workers for 187 tests (no VPC creates)
+# Standard tier — 10 workers for 190 tests (no VPC creates)
 run_tier --integration "$INTEGRATION_WORKERS"
 
 # VPC tier — 4 workers for 11 tests (quota is 10 VPCs including the default VPC)
