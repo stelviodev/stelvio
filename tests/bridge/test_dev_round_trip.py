@@ -145,6 +145,8 @@ def invoke(dev):
         param("[Order(7, b'new')]", [{"id": 7, "state": "new"}], id="namedtuple"),
         # Such as a SQLAlchemy `Row`
         param("[Record()]", [{"id": 7, "state": "new"}], id="record_that_is_no_tuple"),
+        # Any attribute it is asked for exists, `_asdict` too
+        param("DotDict(id=7)", {"id": 7}, id="dict_with_attribute_access"),
         param("float('inf')", float("inf"), id="infinity"),
         param("Decimal('-Infinity')", float("-inf"), id="decimal_infinity"),
         param("Decimal('1e4299')", 10**4299, id="longest_decimal_python_writes_as_int"),
@@ -160,6 +162,8 @@ def test_result_reaches_the_caller_as_lambda_would_return_it(invoke, capsys, ret
         "class Record:\n"
         "    def _asdict(self):\n"
         "        return {'id': 7, 'state': b'new'}\n"
+        "class DotDict(dict):\n"
+        "    __getattr__ = dict.get\n"
         "order = {'id': 7}\n"
         f"def main(event, context):\n    return {returned}\n"
     )

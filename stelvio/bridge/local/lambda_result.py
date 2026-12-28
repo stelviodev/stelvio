@@ -37,7 +37,7 @@ def _plain(value: object, parents: tuple[int, ...] = ()) -> object:
         return value.decode()
     if isinstance(value, Decimal):
         return _number(value)
-    is_record = hasattr(value, "_asdict")
+    is_record = callable(getattr(value, "_asdict", None))
     if not is_record and not isinstance(value, dict | list | tuple):
         return value
     if id(value) in parents:
