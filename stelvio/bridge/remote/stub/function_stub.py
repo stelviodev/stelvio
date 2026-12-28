@@ -237,9 +237,10 @@ def _is_http_request(event: object) -> bool:
     # A Lambda authorizer's event has the HTTP fields too, plus the ARN it decides on
     if not isinstance(event, dict) or "methodArn" in event or "routeArn" in event:
         return False
+    # Both parts, as a job's own payload may well name an `httpMethod`
     request_context = event.get("requestContext")
-    return "httpMethod" in event or (
-        isinstance(request_context, dict) and "http" in request_context
+    return isinstance(request_context, dict) and (
+        "httpMethod" in event or isinstance(request_context.get("http"), dict)
     )
 
 

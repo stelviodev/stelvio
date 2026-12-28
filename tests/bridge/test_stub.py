@@ -17,6 +17,7 @@ TEST_EPOCH_DEADLINE_MS = 1768780800000  # 2026-01-18 00:00:00 UTC
 ACK = '{"type":"connection_ack"}'
 SUBSCRIBED = '{"type":"subscribe_success","id":"response-sub"}'
 OK = {"statusCode": 200, "body": "ok"}
+HTTP_GET = {"httpMethod": "GET", "requestContext": {"stage": "v1"}}
 
 
 def _run(coro):
@@ -86,7 +87,7 @@ def test_handler_recovers_after_a_failed_reconnect(reset_global_state, monkeypat
     monkeypatch.setattr(stub, "WEBSOCKET_STALE_TIMEOUT", 0)
 
     assert stub.handler({}, make_lambda_context("first")) == OK
-    failed = stub.handler({"httpMethod": "GET"}, make_lambda_context("second"))
+    failed = stub.handler(HTTP_GET, make_lambda_context("second"))
     assert failed["statusCode"] == 500
     assert json.loads(failed["body"])["error"] == "Failed to connect to AppSync: Connection failed"
     assert stub.handler({}, make_lambda_context("third")) == OK
@@ -102,7 +103,7 @@ def test_handler_recovers_after_a_failed_subscription(reset_global_state, monkey
     healthy = Socket([ACK, SUBSCRIBED, answer])
     monkeypatch.setattr(stub.websockets, "connect", AsyncMock(side_effect=[rejected, healthy]))
 
-    failed = stub.handler({"httpMethod": "GET"}, make_lambda_context("first"))
+    failed = stub.handler(HTTP_GET, make_lambda_context("first"))
     assert failed["statusCode"] == 500
     assert json.loads(failed["body"])["error"] == (
         "Failed to subscribe: AppSync subscribe to '/stelvio/test-app/dev/out' failed: "
@@ -123,7 +124,7 @@ def test_call_after_a_timeout_gets_its_answer_on_a_new_connection(reset_global_s
     first = make_lambda_context("first")
     first.get_remaining_time_in_millis = lambda: 600
 
-    result = stub.handler({"httpMethod": "GET"}, first)
+    result = stub.handler(HTTP_GET, first)
 
     assert result["statusCode"] == 500
     assert json.loads(result["body"])["error"] == "Local dev server did not respond within 0.1 s"
@@ -476,6 +477,8 @@ def test_failed_handler_answers_an_http_request_with_500(reset_global_state, mon
             {"requestContext": {"routeKey": "$default", "connectionId": "c1"}}, id="websocket"
         ),
         pytest.param({"order": 7, "requestContext": None}, id="own_payload"),
+        pytest.param({"url": "/x", "httpMethod": "POST"}, id="own_payload_with_an_http_method"),
+        pytest.param({"requestContext": {"http": "x"}}, id="own_payload_with_an_http_context"),
         pytest.param(["httpMethod"], id="not_an_object"),
         pytest.param(None, id="null"),
     ],
@@ -570,7 +573,7 @@ def test_dev_mode_failure_reaches_every_caller(
         stub.websockets, "connect", AsyncMock(side_effect=lambda *_args, **_kwargs: connect())
     )
 
-    response = stub.handler({"httpMethod": "GET"}, context)
+    response = stub.handler(HTTP_GET, context)
     body = json.loads(response["body"])
     assert (response["statusCode"], body["error"]) == (500, error)
     assert hint in body.get("hint", "")
@@ -701,8 +704,8 @@ def test_publishes_correct_request_message(
 @pytest.mark.parametrize(
     ("event", "remaining_ms", "expected"),
     [
-        ({"httpMethod": "GET"}, 30_000, 25),
-        ({"httpMethod": "GET"}, 10_000, 9.5),
+        (HTTP_GET, 30_000, 25),
+        (HTTP_GET, 10_000, 9.5),
         ({"Records": []}, 60_000, 59.5),
         ({"Records": []}, 900, 0.4),
     ],
@@ -810,7 +813,7 @@ def test_chunked_response_gets_reassembled(
 
     mock_ws.recv = next_chunk
 
-    event = {"httpMethod": "GET"}
+    event = HTTP_GET
     context = make_lambda_context()
 
     result = _run(stub.async_handler(event, context))
