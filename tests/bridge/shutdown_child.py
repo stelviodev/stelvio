@@ -29,13 +29,29 @@ HANDLER_FILES = {
     # A timeout of the handler's own. Its handler is not set, and an alarm without one ends
     # the process.
     "own_alarm": (
-        "import signal, time\n"
+        "import signal, subprocess, sys, time\n"
         "from __main__ import blocked_handler\n"
         "signal.signal(signal.SIGALRM, lambda *_: None)\n"
         "def main(event, context):\n"
         "    signal.setitimer(signal.ITIMER_REAL, 0.05)\n"
         "    time.sleep(0.2)\n"
+        # A program the handler starts must not inherit an ignored alarm
+        "    check = 'import signal; assert not signal.getsignal(signal.SIGALRM)'\n"
+        "    subprocess.run([sys.executable, '-c', check], check=True)\n"
         "    blocked_handler(event, context)\n"
+    ),
+    # Such as a class that sends prints to a log service, one line at a time
+    "locked_stream": (
+        "import sys, threading\n"
+        "class ToLog:\n"
+        "    lock = threading.Lock()\n"
+        "    def write(self, text):\n"
+        "        with self.lock:\n"
+        "            print('HANDLER_STARTED', file=sys.__stdout__, flush=True)\n"
+        "            threading.Event().wait()\n"
+        "    def flush(self):\n        with self.lock:\n            pass\n"
+        "sys.stdout = ToLog()\n"
+        "def main(event, context):\n    print('order')\n"
     ),
     # Prints into a pipe that is full, as nothing reads it
     "full_pipe": (

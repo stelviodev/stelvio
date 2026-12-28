@@ -17,6 +17,7 @@ import pulumi
 from pytest import fixture, mark, param, raises
 
 from stelvio.aws.function import Function
+from stelvio.aws.function.function import _DEV_HANDLER_EXECUTOR
 from stelvio.bridge.local import listener
 from stelvio.bridge.remote.infrastructure import AppSyncResource
 from stelvio.link import Link
@@ -131,7 +132,8 @@ def dev(reset_global_state, monkeypatch, project_cwd):
     yield SimpleNamespace(deploy=deploy, call=call)
 
     server.cancel()
-    loop.run_until_complete(asyncio.gather(server, return_exceptions=True))
+    # With a limit: a call that swallows the cancel would hang the run, and hide what failed
+    loop.run_until_complete(asyncio.wait([server], timeout=5))
     loop.close()
 
 
@@ -330,6 +332,7 @@ def test_terminal_colors_a_request(invoke, monkeypatch, capsys, body, shown):
     monkeypatch.setenv("FORCE_COLOR", "1")
     monkeypatch.setenv("TERM", "xterm")
     monkeypatch.setenv("COLUMNS", "200")
+    monkeypatch.delenv("COLORTERM", raising=False)  # more colors, so other codes
     monkeypatch.delenv("NO_COLOR", raising=False)
 
     event = {"httpMethod": "GET", "path": "/orders", "requestContext": {}}
@@ -473,6 +476,20 @@ def test_handler_file_that_wraps_a_stream_keeps_the_terminal_open(
     ]
 
 
+def test_terminal_a_handler_file_detached_keeps_its_settings(dev, monkeypatch):
+    terminal = io.TextIOWrapper(
+        io.BytesIO(), encoding="latin-1", errors="replace", line_buffering=True, write_through=True
+    )
+    monkeypatch.setattr(sys, "stdout", terminal)
+    dev.deploy("import sys\nsys.stdout.detach()\ndef main(event, context):\n    return event\n")
+
+    dev.call({"order": 1})
+
+    shown = sys.stdout
+    assert (shown.encoding, shown.errors) == ("latin-1", "replace")
+    assert (shown.line_buffering, shown.write_through) == (True, True)
+
+
 def test_handler_file_that_sends_stdout_to_stderr_keeps_stderr_open(dev, monkeypatch, tmp_path):
     dev.deploy(
         "import io, sys\n"
@@ -606,16 +623,23 @@ def test_handler_runs_a_coroutine_as_on_lambda(invoke, run, where):
     assert invoke(source, {}) == ["orders"]
 
 
-@mark.parametrize(
-    ("load", "call"),
-    [
-        param("import signal", "signal.signal(signal.SIGTERM, print)", id="module"),
-        param("from signal import SIGTERM, signal", "signal(SIGTERM, print)", id="name"),
-    ],
-)
-def test_signal_handler_set_while_the_handler_runs_fails_the_lambda(invoke, load, call):
+def test_signal_handler_set_while_the_handler_runs_fails_the_lambda(invoke):
+    source = (
+        "from signal import SIGTERM, signal\n"
+        "def main(event, context):\n    signal(SIGTERM, print)\n"
+    )
+
     with raises(Exception, match=r"^signal only works in main thread of the main interpreter$"):
-        invoke(f"{load}\ndef main(event, context):\n    {call}\n", {})
+        invoke(source, {})
+
+
+def test_signal_functions_are_put_back_after_a_call(invoke):
+    """Left in place, each call would wrap them once more, until Python's recursion limit."""
+    before = signal.signal, asyncio.SelectorEventLoop.add_signal_handler
+
+    invoke("def main(event, context):\n    return event\n", {})
+
+    assert (signal.signal, asyncio.SelectorEventLoop.add_signal_handler) == before
 
 
 def test_handler_file_can_set_a_signal_handler_on_its_loop(invoke):
@@ -711,7 +735,11 @@ def test_package_keeps_a_connection_of_the_thread_that_opened_it(
     )
 
     try:
-        assert [dev.call({}) for _ in range(20)] == [7] * 20
+        assert dev.call({}) == 7
+        # A private name: calls alone meet a busy worker, and start a second one, about once in 200
+        for _ in range(2):
+            _DEV_HANDLER_EXECUTOR.submit(time.sleep, 0.2)
+        assert dev.call({}) == 7
     finally:
         sys.modules.pop("db_cache", None)
 

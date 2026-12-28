@@ -24,6 +24,7 @@ from stelvio.bridge.local import listener
         "import",
         "own_signal_handlers",
         "own_alarm",
+        "locked_stream",
         "full_pipe",
         "detached_stdout",
         "detached_stderr",
@@ -155,6 +156,23 @@ def test_bridge_restores_signal_state_and_closes_loop(monkeypatch, outcome):
         finally:
             signal.set_wakeup_fd(previous_fd)
             signal.signal(signal.SIGINT, previous_handler)
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGALRM"), reason="Windows has no SIGALRM")
+def test_bridge_keeps_an_alarm_handler_the_app_set(monkeypatch):
+    alarms = []
+
+    async def main(**_kwargs):
+        signal.raise_signal(signal.SIGALRM)
+
+    monkeypatch.setattr(listener, "main", main)
+    previous = signal.signal(signal.SIGALRM, lambda *_: alarms.append("app"))
+    try:
+        listener.run_bridge_server("us-east-1", "default", "app", "dev")
+    finally:
+        signal.signal(signal.SIGALRM, previous)
+
+    assert alarms == ["app"]
 
 
 def test_bridge_runs_outside_main_thread(monkeypatch):
