@@ -17,6 +17,9 @@ on:
         required: false
         type: string
 
+permissions:
+  contents: read
+
 jobs:
   integration:
     name: Integration Tests (Python ${{ matrix.python-version }})
