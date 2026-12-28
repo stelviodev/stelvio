@@ -3,9 +3,11 @@ import base64
 import contextlib
 import datetime
 import json
+import math
 import signal
 import socket
 import threading
+import time
 import traceback
 import uuid
 from collections.abc import Iterator
@@ -46,7 +48,11 @@ async def connect_to_appsync(config: dict) -> websockets.WebSocketClientProtocol
     # Connect
     uri = f"wss://{config['realtime_endpoint']}/event/realtime"
 
-    ws = await websockets.connect(uri, subprotocols=["aws-appsync-event-ws", f"header-{auth_b64}"])
+    # Nothing reads messages while a handler runs. With the default limit of 16 the library stops
+    # reading too, misses the answer to its own ping and closes the connection.
+    ws = await websockets.connect(
+        uri, subprotocols=["aws-appsync-event-ws", f"header-{auth_b64}"], max_queue=None
+    )
 
     # Send connection_init (optional but recommended)
     init_message = {"type": "connection_init"}
@@ -92,6 +98,14 @@ async def publish_to_channel(
     )
 
 
+def _error_text(error: BaseException) -> str:
+    """`str(error)`; an exception class whose own `__str__` fails must not cost the reply."""
+    try:
+        return str(error)
+    except Exception:
+        return "<exception str() failed>"  # what `traceback` prints for it
+
+
 async def publish(  # noqa: PLR0913
     result: BridgeInvocationResult,
     ws: websockets.WebSocketClientProtocol,
@@ -104,13 +118,18 @@ async def publish(  # noqa: PLR0913
     event_data = json.loads(message["event"])
     request_id = event_data["invoke_id"]
 
-    if result.success_result is not None:
-        response = {"requestId": request_id, "success": True, "result": result.success_result}
+    if result.error_result is None:
+        # As JSON text: a handler may return NaN, which Lambda sends on and AppSync refuses
+        response = {
+            "requestId": request_id,
+            "success": True,
+            "result": json.dumps(result.success_result),
+        }
     else:
         response = {
             "requestId": request_id,
             "success": False,
-            "error": str(result.error_result),
+            "error": _error_text(result.error_result),
             "errorType": type(result.error_result).__name__,
             "stackTrace": traceback.format_exception(
                 type(result.error_result), result.error_result, result.error_result.__traceback__
@@ -129,8 +148,9 @@ def log_invocation(result: BridgeInvocationResult) -> None:
 
     console = Console()
 
-    method = result.request_method
-    path = result.request_path
+    # Escaped after the padding: the escape's own characters don't show
+    method = escape(f"{result.request_method:7s}")
+    path = escape(f"{result.request_path:48s}")
     duration_ms = result.process_time_local
     status_code = result.status_code
 
@@ -140,12 +160,12 @@ def log_invocation(result: BridgeInvocationResult) -> None:
 
     if result.error_result is not None:
         console.print(
-            f"{timestamp} [bold]{method:7s}[/bold] [bold blue]{path:48s}[/bold blue] "
+            f"{timestamp} [bold]{method}[/bold] [bold blue]{path}[/bold blue] "
             f"[bold red]ERR[/bold red] {duration_ms:7.2f}ms",
             highlight=False,
         )
 
-        console.print(f"[red]{escape(str(result.error_result))}[/red]")
+        console.print(f"[red]{escape(_error_text(result.error_result))}[/red]")
         tb_lines = traceback.format_exception(
             type(result.error_result), result.error_result, result.error_result.__traceback__
         )
@@ -155,6 +175,8 @@ def log_invocation(result: BridgeInvocationResult) -> None:
     if result.error_result is None:
         if status_code == NOT_A_TEAPOT:
             status_code = "❌🫖"
+        elif status_code == -1:
+            status_code = "[bold green]OK[/bold green] "
         else:
             status_code = str(status_code)
             match status_code[0]:
@@ -166,9 +188,9 @@ def log_invocation(result: BridgeInvocationResult) -> None:
                     status_color = "red"
                 case _:
                     status_color = "white"
-            status_code = f"[bold {status_color}]{status_code}[/bold {status_color}]"
+            status_code = f"[bold {status_color}]{escape(status_code)}[/bold {status_color}]"
         console.print(
-            f"{timestamp} [bold]{method:7s}[/bold] [bold blue]{path:48s}[/bold blue] "
+            f"{timestamp} [bold]{method}[/bold] [bold blue]{path}[/bold blue] "
             f"[bold blue]{result.handler_name:48s}[/bold blue]"
             f"{status_code:3s} {duration_ms:7.2f}ms",
             highlight=False,
@@ -184,7 +206,22 @@ async def _handle_data_message(
         complete_msg, is_complete = reassemble_chunk(event_data, _request_chunk_buffers)
         if not is_complete:
             return
+        event_data = complete_msg
         data = {"type": "data", "event": json.dumps(complete_msg)}
+
+    # One handler runs at a time, so requests wait here. AWS sends a queue message or an async
+    # event again when its stub gave up: running the old copy too would delay the live ones until
+    # they are too late as well. Absent from the stubs of somebody's older Stelvio on the same env,
+    # whose requests no handler here takes.
+    late_by = time.time() - event_data.get("waitsUntil", math.inf)
+    if late_by > 0:
+        Console().print(
+            f"[yellow]Skipped a request for {escape(str(event_data.get('functionName')))}: "
+            f"AWS stopped waiting for it {late_by:.1f} s ago. If this happens to every request, "
+            "check that this computer's clock is right.[/yellow]",
+            highlight=False,
+        )
+        return
 
     for handler in WebsocketHandlers.all():
         result = await handler.handle_bridge_event(data)

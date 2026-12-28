@@ -54,6 +54,7 @@ from stelvio.bridge._chunking import STUB_LAMBDA_ENV_KEYS
 from stelvio.bridge.local.dtos import BridgeInvocationResult
 from stelvio.bridge.local.handlers import WebsocketHandlers
 from stelvio.bridge.local.lambda_context import LambdaContext
+from stelvio.bridge.local.lambda_result import as_lambda_json
 from stelvio.bridge.remote.infrastructure import (
     _create_lambda_bridge_archive,
     discover_or_create_appsync,
@@ -377,14 +378,8 @@ class Function(
         event = data.get("event", "null")
         event = json.loads(event) if isinstance(event, str) else event
 
-        path = event.get("event", {}).get("path")
-        raw_path = event.get("event", {}).get("rawPath")
-        display_path = path or raw_path or "N/A"
-        method = event.get("event", {}).get("httpMethod")
-        context_method = (
-            event.get("event", {}).get("requestContext", {}).get("http", {}).get("method")
-        )
-        display_method = method or context_method or "N/A"
+        lambda_event = event.get("event", {})
+        display_method, display_path = _request_line(lambda_event)
         handler_name = f"{handler_file}:{handler_function_name}"
 
         def _error_result(exc: BaseException) -> BridgeInvocationResult:
@@ -398,7 +393,11 @@ class Function(
                 handler_name=handler_name,
             )
 
-        new_environ = await self._get_environment_for_bridge_event()
+        # Every failure needs a reply, or the stub waits the Function's whole timeout for one
+        try:
+            new_environ = await self._get_environment_for_bridge_event()
+        except Exception as e:
+            return _error_result(e)
         # Absent when the stub was deployed by an older Stelvio; not a dict only in a message
         # somebody else published. Only the stub's keys: nothing else in a bridge message may
         # reach the handler's env.
@@ -418,6 +417,8 @@ class Function(
                 _evict_project_modules(project_root)
                 _install_stlv_resources(self._stlv_resources_code)
                 module = _import_handler_module(self.config, project_root)
+                # Inside the env: LambdaContext reads the AWS_LAMBDA_* values when built
+                lambda_context = LambdaContext(**event["context"])
             except (Exception, SystemExit) as e:
                 return _error_result(e)
             function = getattr(module, handler_function_name, None)
@@ -429,17 +430,10 @@ class Function(
                     )
                 )
 
-            # Inside the env: LambdaContext reads the AWS_LAMBDA_* values when built
-            lambda_context = LambdaContext(**event["context"])
             start_time = time.perf_counter()
-            success = None
-            error = None
-            try:
-                success = await asyncio.get_running_loop().run_in_executor(
-                    _DEV_HANDLER_EXECUTOR, function, event.get("event", {}), lambda_context
-                )
-            except (Exception, SystemExit) as e:
-                error = e
+            success, error = await asyncio.get_running_loop().run_in_executor(
+                _DEV_HANDLER_EXECUTOR, _run_handler, function, lambda_event, lambda_context
+            )
             end_time = time.perf_counter()
             run_time = end_time - start_time
 
@@ -449,7 +443,7 @@ class Function(
             process_time_local=float(run_time * 1000),
             request_path=display_path,
             request_method=display_method,
-            status_code=success.get("statusCode", -1) if success else -1,
+            status_code=success.get("statusCode", -1) if isinstance(success, dict) else -1,
             handler_name=handler_name,
         )
 
@@ -696,6 +690,28 @@ def _extract_links_property_mappings(linkables: Sequence[Link | Linkable]) -> di
     # Like the env vars, only links with properties: a permissions-only Link may share a
     # linked component's name and must not replace that component's entry.
     return {link.name: list(link.properties) for link in link_objects if link.properties}
+
+
+def _request_line(lambda_event: object) -> tuple[str, str]:
+    """The HTTP method and path for the dev server's log, "N/A" where the event has none."""
+    event = lambda_event if isinstance(lambda_event, dict) else {}
+    request_context = event.get("requestContext")
+    http = request_context.get("http") if isinstance(request_context, dict) else None
+    context_method = http.get("method") if isinstance(http, dict) else None
+    method = event.get("httpMethod") or context_method or "N/A"
+    path = event.get("path") or event.get("rawPath") or "N/A"
+    return str(method), str(path)
+
+
+def _run_handler(
+    function: Callable[[object, LambdaContext], object], event: object, context: LambdaContext
+) -> tuple[object, BaseException | None]:
+    """Run in the worker thread. The error comes back as a value: raised through the await, a
+    handler's CancelledError would look like Ctrl+C and end `stlv dev`."""
+    try:
+        return as_lambda_json(function(event, context)), None
+    except BaseException as e:
+        return None, e
 
 
 @contextmanager

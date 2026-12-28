@@ -5,8 +5,14 @@ from unittest.mock import MagicMock
 import pytest
 
 
+def sent_events(sent):
+    """What the stub published, of all the messages it sent."""
+    return [json.loads(m["events"][0]) for m in sent if m["type"] == "publish"]
+
+
 class Socket:
-    """Play frames, then stay silent for at most three seconds."""
+    """Play frames, then stay silent for at most three seconds. An answer names the request it
+    is for, so it can be a function of what the stub sent."""
 
     def __init__(self, frames=()):
         self.frames = list(frames)
@@ -19,7 +25,8 @@ class Socket:
 
     async def recv(self):
         if self.frames:
-            return self.frames.pop(0)
+            frame = self.frames.pop(0)
+            return frame(self.sent) if callable(frame) else frame
         await asyncio.sleep(3)
         raise AssertionError("a silent socket had no deadline")
 

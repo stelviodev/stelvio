@@ -6,7 +6,7 @@
 
 - No redeploy on every code change
 - See `print()` output immediately
-- Exceptions show up in your terminal (and in the Lambda response)
+- Exceptions show up in your terminal, and [AWS sees them too](#errors-and-retries)
 - Easy to attach a local debugger
 
 ## How it works
@@ -51,6 +51,24 @@ To stop the local server: `Ctrl+C`. A handler that is still running stops where 
 !!! warning
     `stlv dev` still deploys real AWS resources (so it needs AWS credentials and it can cost money). It will also create an AppSync API named `stelvio` in your account if it's not already present. The AppSync API is a purely usage-based cost model.
 
+## Errors and retries
+
+What AWS gets from a handler that raises depends on who called it:
+
+- **API routes and Function URLs:** the client gets a 500 with the error, its type and the traceback in the body.
+- **Everything else** (queues, streams, topics, buckets, `Cron`, authorizers, WebSocket routes, AppSync data sources, `UserPool` triggers, direct invokes): the Lambda fails with your exception's class name and message, as your deployed one would.
+
+AWS sends some of these events again, in dev mode too:
+
+| Caller | What AWS does with the failed event |
+|---|---|
+| Queue | Delivers the message again after the queue's `visibility_timeout`, until the handler succeeds, the message moves to the dead-letter queue or its retention ends |
+| DynamoDB stream | Repeats the batch and holds back later records of that shard, [for up to a day](https://docs.aws.amazon.com/lambda/latest/dg/services-dynamodb-errors.html). To give up sooner, set `maximum_retry_attempts` in the subscription's [`customize`](../components/aws/dynamo-db.md#customization) |
+| Topic, bucket notification, `Cron` | Runs the handler [two more times](https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-error-handling.html), after one and then two minutes |
+
+For these callers the Lambda also fails while `stlv dev` isn't running, with a `StlvDevError`. A queue message sent in that time stays in the queue, and your handler gets it once you start `stlv dev` again. With a [dead-letter queue](../components/aws/queues.md#dead-letter-queues) it waits only for the `retry` count: after 3 failed tries by default, the message moves to the dead-letter queue.
+
+Each of those tries runs the stub for the Function's whole `timeout`, and AWS bills it. To end that, run `stlv deploy`.
 
 ## Limitations
 
@@ -62,7 +80,13 @@ Since your workstation is likely equipped with more RAM than your Lambda functio
 
 ### Response Time
 
-A dev request waits for your handler up to the Function's `timeout`, capped at 25 s, because API Gateway cuts a request off at 29 s. A handler that takes longer gets "Local dev server did not respond within 25.0 s" (less for a shorter `timeout`), the same message you see when `stlv dev` isn't running.
+A dev request waits for your handler up to the Function's `timeout`. For API routes and Function URLs the wait is capped at 25 s, because API Gateway cuts a request off soon after: at [29 s](https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-execution-service-limits-table.html) for a `RestApi` and [30 s](https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-quotas.html) for an `HttpApi`. When the wait ends, the caller gets "Local dev server did not respond within 25.0 s", with the seconds it waited. The message is the same when `stlv dev` isn't running.
+
+Your local handler keeps running after that. A queue, stream, topic, bucket or `Cron` event comes again, and the handler runs a second time. Raise the Function's `timeout` before you stop at a breakpoint in one.
+
+### One handler at a time
+
+`stlv dev` runs one handler at a time, and other requests wait for it. A request that waited longer than its limit above is skipped, with a line in the terminal. For AWS that is a failed try, so [Errors and retries](#errors-and-retries) says what comes next. If a queue has a dead-letter queue, a message that is skipped each time ends up there, and your handler never sees it.
 
 ### Request/Response Size Limits
 

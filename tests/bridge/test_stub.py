@@ -5,18 +5,19 @@ import base64
 import json
 import time
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
 
 from stelvio.bridge._chunking import MAX_CHUNK_SIZE, split_message
 
-from .conftest import Socket
+from .conftest import Socket, sent_events
 
 TEST_EPOCH_DEADLINE_MS = 1768780800000  # 2026-01-18 00:00:00 UTC
 ACK = '{"type":"connection_ack"}'
 SUBSCRIBED = '{"type":"subscribe_success","id":"response-sub"}'
 OK = {"statusCode": 200, "body": "ok"}
+HTTP_GET = {"httpMethod": "GET", "requestContext": {"stage": "v1"}}
 
 
 def _run(coro):
@@ -36,8 +37,10 @@ def make_lambda_context(request_id: str = "req-123") -> SimpleNamespace:
     )
 
 
-def answer(request_id):
-    event = {"requestId": request_id, "success": True, "result": OK}
+def answer(sent):
+    """The local server's success for the stub's last request."""
+    request_id = sent_events(sent)[-1]["requestId"]
+    event = {"requestId": request_id, "success": True, "result": json.dumps(OK)}
     return json.dumps({"type": "data", "event": json.dumps(event)})
 
 
@@ -49,7 +52,7 @@ def assert_subscribed(ws):
 
 def test_handler_reuses_one_connection_for_two_calls(reset_global_state, monkeypatch):
     stub = reset_global_state
-    ws = Socket([ACK, SUBSCRIBED, answer("first"), answer("second")])
+    ws = Socket([ACK, SUBSCRIBED, answer, answer])
     connect = AsyncMock(return_value=ws)
     monkeypatch.setattr(stub.websockets, "connect", connect)
 
@@ -62,7 +65,7 @@ def test_handler_reuses_one_connection_for_two_calls(reset_global_state, monkeyp
 
 def test_stub_connections_disable_background_pings(reset_global_state, monkeypatch):
     stub = reset_global_state
-    ws = Socket([ACK, SUBSCRIBED, answer("first")])
+    ws = Socket([ACK, SUBSCRIBED, answer])
     connect = AsyncMock(return_value=ws)
     monkeypatch.setattr(stub.websockets, "connect", connect)
 
@@ -74,8 +77,8 @@ def test_stub_connections_disable_background_pings(reset_global_state, monkeypat
 
 def test_handler_recovers_after_a_failed_reconnect(reset_global_state, monkeypatch):
     stub = reset_global_state
-    old = Socket([ACK, SUBSCRIBED, answer("first")])
-    healthy = Socket([ACK, SUBSCRIBED, answer("third")])
+    old = Socket([ACK, SUBSCRIBED, answer])
+    healthy = Socket([ACK, SUBSCRIBED, answer])
     monkeypatch.setattr(
         stub.websockets,
         "connect",
@@ -84,7 +87,7 @@ def test_handler_recovers_after_a_failed_reconnect(reset_global_state, monkeypat
     monkeypatch.setattr(stub, "WEBSOCKET_STALE_TIMEOUT", 0)
 
     assert stub.handler({}, make_lambda_context("first")) == OK
-    failed = stub.handler({}, make_lambda_context("second"))
+    failed = stub.handler(HTTP_GET, make_lambda_context("second"))
     assert failed["statusCode"] == 500
     assert json.loads(failed["body"])["error"] == "Failed to connect to AppSync: Connection failed"
     assert stub.handler({}, make_lambda_context("third")) == OK
@@ -97,10 +100,10 @@ def test_handler_recovers_after_a_failed_reconnect(reset_global_state, monkeypat
 def test_handler_recovers_after_a_failed_subscription(reset_global_state, monkeypatch):
     stub = reset_global_state
     rejected = Socket([ACK, '{"type":"subscribe_error","errors":[{"message":"denied"}]}'])
-    healthy = Socket([ACK, SUBSCRIBED, answer("second")])
+    healthy = Socket([ACK, SUBSCRIBED, answer])
     monkeypatch.setattr(stub.websockets, "connect", AsyncMock(side_effect=[rejected, healthy]))
 
-    failed = stub.handler({}, make_lambda_context("first"))
+    failed = stub.handler(HTTP_GET, make_lambda_context("first"))
     assert failed["statusCode"] == 500
     assert json.loads(failed["body"])["error"] == (
         "Failed to subscribe: AppSync subscribe to '/stelvio/test-app/dev/out' failed: "
@@ -116,12 +119,12 @@ def test_handler_recovers_after_a_failed_subscription(reset_global_state, monkey
 def test_call_after_a_timeout_gets_its_answer_on_a_new_connection(reset_global_state, monkeypatch):
     stub = reset_global_state
     silent = Socket([ACK, SUBSCRIBED])
-    healthy = Socket([ACK, SUBSCRIBED, answer("second")])
+    healthy = Socket([ACK, SUBSCRIBED, answer])
     monkeypatch.setattr(stub.websockets, "connect", AsyncMock(side_effect=[silent, healthy]))
     first = make_lambda_context("first")
     first.get_remaining_time_in_millis = lambda: 600
 
-    result = stub.handler({}, first)
+    result = stub.handler(HTTP_GET, first)
 
     assert result["statusCode"] == 500
     assert json.loads(result["body"])["error"] == "Local dev server did not respond within 0.1 s"
@@ -131,10 +134,27 @@ def test_call_after_a_timeout_gets_its_answer_on_a_new_connection(reset_global_s
     assert_subscribed(healthy)
 
 
+def test_refused_request_fails_at_once_and_the_next_call_works(reset_global_state, monkeypatch):
+    stub = reset_global_state
+    # AppSync refuses each part of a large request on its own
+    refusal = '{"type":"publish_error","errors":["denied"]}'
+    refusing = Socket([ACK, SUBSCRIBED, refusal, refusal])
+    healthy = Socket([ACK, SUBSCRIBED, answer])
+    monkeypatch.setattr(stub.websockets, "connect", AsyncMock(side_effect=[refusing, healthy]))
+
+    result = stub.handler(HTTP_GET, make_lambda_context("first"))
+
+    assert json.loads(result["body"]) == {
+        "error": "Error waiting for response: AppSync refused the request: ['denied']"
+    }
+    assert stub.handler({}, make_lambda_context("second")) == OK
+    refusing.transport.abort.assert_called_once_with()
+
+
 def test_stale_connection_is_aborted_when_the_stub_reconnects(reset_global_state, monkeypatch):
     stub = reset_global_state
-    old = Socket([ACK, SUBSCRIBED, answer("first")])
-    new = Socket([ACK, SUBSCRIBED, answer("second")])
+    old = Socket([ACK, SUBSCRIBED, answer])
+    new = Socket([ACK, SUBSCRIBED, answer])
     monkeypatch.setattr(stub.websockets, "connect", AsyncMock(side_effect=[old, new]))
     monkeypatch.setattr(stub, "WEBSOCKET_STALE_TIMEOUT", 0)
 
@@ -330,7 +350,7 @@ def test_returns_matching_response(reset_global_state):
     response_data = {
         "requestId": "test-request-123",
         "success": True,
-        "result": {"statusCode": 200},
+        "result": '{"statusCode": 200}',
     }
 
     mock_ws.recv = AsyncMock(
@@ -350,7 +370,7 @@ def test_skips_keepalive_messages(reset_global_state):
     response_data = {
         "requestId": "test-request-123",
         "success": True,
-        "result": {"statusCode": 200},
+        "result": '{"statusCode": 200}',
     }
 
     # First return keepalive, then return actual response
@@ -403,6 +423,278 @@ def test_returns_none_on_timeout(reset_global_state):
     assert result is None
 
 
+def failed_answer(sent):
+    """The local server's failure for the stub's first request."""
+    event = {
+        "requestId": sent_events(sent)[0]["requestId"],
+        "success": False,
+        "error": "Unauthorized",
+        "errorType": "AuthError",
+        "stackTrace": ["line 1\n", "line 2\n"],
+    }
+    return json.dumps({"type": "data", "event": json.dumps(event)})
+
+
+# The fields AWS documents for each caller's event, cut to the ones that tell callers apart
+@pytest.mark.parametrize(
+    "event",
+    [
+        pytest.param(
+            {"resource": "/", "httpMethod": "GET", "requestContext": {"stage": "v1"}},
+            id="rest_api",
+        ),
+        pytest.param(
+            {"version": "2.0", "requestContext": {"http": {"method": "GET"}}},
+            id="http_api_or_function_url",
+        ),
+    ],
+)
+def test_failed_handler_answers_an_http_request_with_500(reset_global_state, monkeypatch, event):
+    stub = reset_global_state
+    ws = Socket([ACK, SUBSCRIBED, failed_answer])
+    monkeypatch.setattr(stub.websockets, "connect", AsyncMock(return_value=ws))
+
+    result = stub.handler(event, make_lambda_context())
+
+    assert result["statusCode"] == 500
+    assert json.loads(result["body"]) == {
+        "error": "Unauthorized",
+        "errorType": "AuthError",
+        "stackTrace": ["line 1\n", "line 2\n"],
+    }
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        pytest.param({"Records": [{"eventSource": "aws:sqs"}]}, id="queue"),
+        pytest.param({"source": "aws.events", "detail": {}}, id="cron"),
+        pytest.param(
+            {"type": "TOKEN", "authorizationToken": "x", "methodArn": "arn:aws:execute-api:x"},
+            id="token_authorizer",
+        ),
+        pytest.param(
+            {
+                "type": "REQUEST",
+                "methodArn": "arn:aws:execute-api:x",
+                "httpMethod": "GET",
+                "requestContext": {"httpMethod": "GET"},
+            },
+            id="rest_api_request_authorizer",
+        ),
+        pytest.param(
+            {
+                "type": "REQUEST",
+                "routeArn": "arn:aws:execute-api:x",
+                "requestContext": {"http": {"method": "GET"}},
+            },
+            id="http_api_authorizer",
+        ),
+        pytest.param(
+            {"requestContext": {"routeKey": "$default", "connectionId": "c1"}}, id="websocket"
+        ),
+        pytest.param({"order": 7, "requestContext": None}, id="own_payload"),
+        pytest.param({"url": "/x", "httpMethod": "POST"}, id="own_payload_with_an_http_method"),
+        pytest.param({"requestContext": {"http": "x"}}, id="own_payload_with_an_http_context"),
+        pytest.param(["httpMethod"], id="not_an_object"),
+        pytest.param(None, id="null"),
+    ],
+)
+def test_failed_handler_fails_the_lambda_for_every_other_caller(
+    reset_global_state, monkeypatch, event
+):
+    stub = reset_global_state
+    ws = Socket([ACK, SUBSCRIBED, failed_answer])
+    monkeypatch.setattr(stub.websockets, "connect", AsyncMock(return_value=ws))
+
+    with pytest.raises(Exception, match=r"^Unauthorized$") as error:
+        stub.handler(event, make_lambda_context())
+
+    assert type(error.value).__name__ == "AuthError"
+
+
+def test_handlers_traceback_is_in_the_lambdas_log(reset_global_state, monkeypatch, capsys):
+    """The error AWS gets has only the class name and message."""
+    stub = reset_global_state
+    ws = Socket([ACK, SUBSCRIBED, failed_answer])
+    monkeypatch.setattr(stub.websockets, "connect", AsyncMock(return_value=ws))
+
+    with pytest.raises(Exception, match=r"^Unauthorized$"):
+        stub.handler({"Records": []}, make_lambda_context())
+
+    assert capsys.readouterr().out == "line 1\nline 2\n"
+
+
+def test_traceback_the_log_cannot_write_keeps_the_answer(reset_global_state, monkeypatch, capsys):
+    """Half an emoji, as in text a client cut, has no UTF-8 form."""
+
+    def cut_emoji_answer(sent):
+        event = {
+            "requestId": sent_events(sent)[0]["requestId"],
+            "success": False,
+            "error": "bad name \ud83d",
+            "errorType": "ValueError",
+            "stackTrace": ["ValueError: bad name \ud83d\n"],
+        }
+        return json.dumps({"type": "data", "event": json.dumps(event)})
+
+    stub = reset_global_state
+    ws = Socket([ACK, SUBSCRIBED, cut_emoji_answer])
+    monkeypatch.setattr(stub.websockets, "connect", AsyncMock(return_value=ws))
+
+    result = stub.handler({"httpMethod": "GET", "requestContext": {}}, make_lambda_context())
+
+    assert result["statusCode"] == 500
+    assert json.loads(result["body"])["error"] == "bad name \ud83d"
+    assert capsys.readouterr().out == "ValueError: bad name \\ud83d\n"
+
+
+def test_retried_event_does_not_take_an_earlier_attempts_answer(reset_global_state, monkeypatch):
+    """Every stub hears every answer, and AWS sends a retry with the first attempt's request id."""
+    stub = reset_global_state
+    ws = Socket([ACK, SUBSCRIBED, failed_answer, failed_answer, answer])
+    monkeypatch.setattr(stub.websockets, "connect", AsyncMock(return_value=ws))
+    event = {"source": "aws.events"}
+
+    with pytest.raises(Exception, match=r"^Unauthorized$"):
+        stub.handler(event, make_lambda_context("same-id"))
+
+    assert stub.handler(event, make_lambda_context("same-id")) == OK
+
+
+def refuse_connection():
+    raise ConnectionError("refused")
+
+
+class BrokenSocket(Socket):
+    """Drops the connection when the stub sends a publish, or when it waits for the answer."""
+
+    def __init__(self, frames, *, on_publish=False):
+        super().__init__(frames)
+        self.on_publish = on_publish
+
+    async def send(self, message):
+        await super().send(message)
+        if self.on_publish and self.sent[-1]["type"] == "publish":
+            raise ConnectionError("connection lost")
+
+    async def recv(self):
+        if self.frames:
+            return await super().recv()
+        raise ConnectionError("connection lost")
+
+
+APPSYNC_FAILURES = pytest.mark.parametrize(
+    ("connect", "error"),
+    [
+        pytest.param(refuse_connection, "Failed to connect to AppSync: refused", id="connect"),
+        pytest.param(
+            lambda: Socket([ACK, '{"type":"subscribe_error","errors":["denied"]}']),
+            "Failed to subscribe: AppSync subscribe to '/stelvio/test-app/dev/out' failed: "
+            "['denied']",
+            id="subscribe",
+        ),
+        pytest.param(
+            lambda: BrokenSocket([ACK, SUBSCRIBED], on_publish=True),
+            "Failed to publish to AppSync: connection lost",
+            id="publish",
+        ),
+        pytest.param(
+            lambda: BrokenSocket([ACK, SUBSCRIBED]),
+            "Error waiting for response: connection lost",
+            id="wait",
+        ),
+    ],
+)
+
+
+@APPSYNC_FAILURES
+def test_appsync_failure_answers_an_http_request_with_500(
+    reset_global_state, monkeypatch, connect, error
+):
+    stub = reset_global_state
+    monkeypatch.setattr(
+        stub.websockets, "connect", AsyncMock(side_effect=lambda *_, **__: connect())
+    )
+
+    response = stub.handler(HTTP_GET, make_lambda_context())
+
+    assert (response["statusCode"], json.loads(response["body"])["error"]) == (500, error)
+
+
+@APPSYNC_FAILURES
+def test_appsync_failure_fails_the_lambda_for_a_queue(
+    reset_global_state, monkeypatch, connect, error
+):
+    """A message must stay in the queue when AppSync can't be reached."""
+    stub = reset_global_state
+    monkeypatch.setattr(
+        stub.websockets, "connect", AsyncMock(side_effect=lambda *_, **__: connect())
+    )
+
+    with pytest.raises(Exception) as raised:  # noqa: PT011  # the whole text is checked below
+        stub.handler({"Records": [{"eventSource": "aws:sqs"}]}, make_lambda_context())
+
+    # The class name is what a Step Functions Catch matches
+    assert (type(raised.value).__name__, str(raised.value)) == ("StlvDevError", error)
+
+
+def test_failed_publish_shows_an_http_client_the_request(reset_global_state, monkeypatch):
+    stub = reset_global_state
+    ws = BrokenSocket([ACK, SUBSCRIBED], on_publish=True)
+    monkeypatch.setattr(stub.websockets, "connect", AsyncMock(return_value=ws))
+
+    body = json.loads(stub.handler(HTTP_GET, make_lambda_context())["body"])
+
+    assert body["request_channel"] == "/stelvio/test-app/dev/in"
+    assert body["request_message"]["event"] == HTTP_GET
+
+
+def test_no_answer_tells_an_http_client_what_to_check(reset_global_state, monkeypatch):
+    stub = reset_global_state
+    monkeypatch.setattr(
+        stub.websockets, "connect", AsyncMock(return_value=Socket([ACK, SUBSCRIBED]))
+    )
+    context = make_lambda_context()
+    context.get_remaining_time_in_millis = lambda: 600
+
+    response = stub.handler(HTTP_GET, context)
+
+    assert response["statusCode"] == 500
+    body = json.loads(response["body"])
+    assert body["error"] == "Local dev server did not respond within 0.1 s"
+    assert body["hint"] == (
+        "Is 'stlv dev' running? If it is, the handler took longer than the Function's timeout "
+        "or the 25 s dev cap."
+    )
+    assert body["env"] == {
+        "APP_NAME": "test_app",
+        "STAGE": "dev",
+        "FUNCTION_NAME": "test_function",
+        "ENDPOINT_ID": "test_endpoint_id",
+    }
+
+
+def test_no_answer_fails_the_lambda_for_a_queue(reset_global_state, monkeypatch):
+    """With `stlv dev` off a message must stay in the queue."""
+    stub = reset_global_state
+    monkeypatch.setattr(
+        stub.websockets, "connect", AsyncMock(return_value=Socket([ACK, SUBSCRIBED]))
+    )
+    context = make_lambda_context()
+    context.get_remaining_time_in_millis = lambda: 600
+
+    with pytest.raises(Exception) as raised:  # noqa: PT011  # the whole text is checked below
+        stub.handler({"Records": [{"eventSource": "aws:sqs"}]}, context)
+
+    # No 25 s cap here: only HTTP has one
+    assert (type(raised.value).__name__, str(raised.value)) == (
+        "StlvDevError",
+        "Local dev server did not respond within 0.1 s. Is 'stlv dev' running? If it is, the "
+        "handler took longer than the Function's timeout.",
+    )
+
+
 @patch("stelvio.bridge.remote.stub.function_stub.async_handler", new_callable=AsyncMock)
 def test_handler_calls_async_handler(mock_async_handler, reset_global_state):
     """Should call async_handler with event and context."""
@@ -438,7 +730,7 @@ def test_successful_invocation(
     mock_wait_response.return_value = {
         "requestId": "req-123",
         "success": True,
-        "result": {"statusCode": 200, "body": "OK"},
+        "result": '{"statusCode": 200, "body": "OK"}',
     }
 
     event = {"httpMethod": "GET", "path": "/test"}
@@ -447,116 +739,6 @@ def test_successful_invocation(
     result = _run(stub.async_handler(event, context))
 
     assert result == {"statusCode": 200, "body": "OK"}
-
-
-@patch("stelvio.bridge.remote.stub.function_stub.get_or_create_connection", new_callable=AsyncMock)
-def test_connection_failure_returns_500(mock_get_connection, reset_global_state):
-    """Should return 500 error when connection fails."""
-    stub = reset_global_state
-
-    mock_get_connection.side_effect = Exception("Connection failed")
-
-    event = {"httpMethod": "GET"}
-    context = make_lambda_context()
-
-    result = _run(stub.async_handler(event, context))
-
-    assert result["statusCode"] == 500
-    assert "Failed to connect to AppSync" in result["body"]
-
-
-@patch("stelvio.bridge.remote.stub.function_stub.wait_for_response", new_callable=AsyncMock)
-@patch("stelvio.bridge.remote.stub.function_stub.publish_to_appsync", new_callable=AsyncMock)
-@patch("stelvio.bridge.remote.stub.function_stub.ensure_subscribed", new_callable=AsyncMock)
-@patch("stelvio.bridge.remote.stub.function_stub.get_or_create_connection", new_callable=AsyncMock)
-def test_publish_failure_returns_500(
-    mock_get_connection,
-    mock_ensure_subscribed,
-    mock_publish,
-    mock_wait_response,
-    reset_global_state,
-):
-    """Should return 500 error when publish fails."""
-    stub = reset_global_state
-
-    mock_ws = AsyncMock()
-    mock_get_connection.return_value = (mock_ws, True)
-    mock_publish.side_effect = Exception("Publish failed")
-
-    event = {"httpMethod": "GET"}
-    context = make_lambda_context()
-    context.invoked_function_arn = None
-    context.tenant_id = None
-
-    result = _run(stub.async_handler(event, context))
-
-    assert result["statusCode"] == 500
-    assert "Failed to publish to AppSync" in result["body"]
-
-
-@patch("stelvio.bridge.remote.stub.function_stub.wait_for_response", new_callable=AsyncMock)
-@patch("stelvio.bridge.remote.stub.function_stub.publish_to_appsync", new_callable=AsyncMock)
-@patch("stelvio.bridge.remote.stub.function_stub.ensure_subscribed", new_callable=AsyncMock)
-@patch("stelvio.bridge.remote.stub.function_stub.get_or_create_connection", new_callable=AsyncMock)
-def test_timeout_returns_helpful_error(
-    mock_get_connection,
-    mock_ensure_subscribed,
-    mock_publish,
-    mock_wait_response,
-    reset_global_state,
-):
-    """Should return helpful error when local dev server times out."""
-    stub = reset_global_state
-
-    mock_ws = AsyncMock()
-    mock_get_connection.return_value = (mock_ws, True)
-    mock_wait_response.return_value = None  # Timeout
-
-    event = {"httpMethod": "GET"}
-    context = make_lambda_context()
-
-    result = _run(stub.async_handler(event, context))
-
-    assert result["statusCode"] == 500
-    body = json.loads(result["body"])
-    assert body["error"] == "Local dev server did not respond within 25.0 s"
-    assert "Is 'stlv dev' running?" in body["hint"]
-
-
-@patch("stelvio.bridge.remote.stub.function_stub.wait_for_response", new_callable=AsyncMock)
-@patch("stelvio.bridge.remote.stub.function_stub.publish_to_appsync", new_callable=AsyncMock)
-@patch("stelvio.bridge.remote.stub.function_stub.ensure_subscribed", new_callable=AsyncMock)
-@patch("stelvio.bridge.remote.stub.function_stub.get_or_create_connection", new_callable=AsyncMock)
-def test_error_from_local_dev_returned(
-    mock_get_connection,
-    mock_ensure_subscribed,
-    mock_publish,
-    mock_wait_response,
-    reset_global_state,
-):
-    """Should return error details when local dev server returns error."""
-    stub = reset_global_state
-
-    mock_ws = AsyncMock()
-    mock_get_connection.return_value = (mock_ws, True)
-    mock_wait_response.return_value = {
-        "requestId": "req-123",
-        "success": False,
-        "error": "Function raised exception",
-        "errorType": "ValueError",
-        "stackTrace": ["line1", "line2"],
-    }
-
-    event = {"httpMethod": "GET"}
-    context = make_lambda_context()
-
-    result = _run(stub.async_handler(event, context))
-
-    assert result["statusCode"] == 500
-    body = json.loads(result["body"])
-    assert body["error"] == "Function raised exception"
-    assert body["errorType"] == "ValueError"
-    assert body["stackTrace"] == ["line1", "line2"]
 
 
 @patch("stelvio.bridge.remote.stub.function_stub.wait_for_response", new_callable=AsyncMock)
@@ -584,7 +766,7 @@ def test_publishes_correct_request_message(
     mock_wait_response.return_value = {
         "requestId": "req-123",
         "success": True,
-        "result": {"statusCode": 200},
+        "result": '{"statusCode": 200}',
     }
 
     event = {"httpMethod": "GET", "path": "/api/test"}
@@ -604,10 +786,15 @@ def test_publishes_correct_request_message(
 
     assert channel == "/stelvio/test-app/dev/in"
 
+    # The bridge's own id for this attempt; the handler's context keeps the one AWS gave
+    attempt_id = message["requestId"]
+    assert attempt_id != "req-123"
+
     # Verify complete message structure
     expected_message = {
-        "requestId": "req-123",
-        "invoke_id": "req-123",
+        "requestId": attempt_id,
+        "invoke_id": attempt_id,
+        "waitsUntil": ANY,
         "endpointId": "test_endpoint_id",
         "functionName": "test_function",
         "lambdaEnv": lambda_env,
@@ -624,51 +811,38 @@ def test_publishes_correct_request_message(
     assert message == expected_message
 
 
-@pytest.mark.parametrize(("remaining_ms", "expected"), [(30_000, 25), (10_000, 9.5), (900, 0.4)])
-def test_waits_for_the_functions_remaining_time_up_to_the_cap(
-    reset_global_state, remaining_ms, expected
+@pytest.mark.parametrize(
+    ("event", "remaining_ms", "expected"),
+    [
+        (HTTP_GET, 30_000, 25),
+        (HTTP_GET, 10_000, 9.5),
+        ({"Records": []}, 60_000, 59.5),
+        ({"Records": []}, 900, 0.4),
+    ],
+)
+def test_waits_for_the_functions_remaining_time_and_caps_it_for_http(
+    reset_global_state, event, remaining_ms, expected
 ):
+    # Below `handler` on purpose: the wait is up to 59.5 s, so only the limit it is given can
+    # be checked
     stub = reset_global_state
     mock_ws = AsyncMock()
     context = make_lambda_context()
     context.get_remaining_time_in_millis = lambda: remaining_ms
+    response = {"requestId": "req-123", "success": True, "result": json.dumps(OK)}
 
     with (
         patch.object(stub, "get_or_create_connection", AsyncMock(return_value=(mock_ws, True))),
         patch.object(stub, "ensure_subscribed", AsyncMock()),
-        patch.object(stub, "publish_to_appsync", AsyncMock()),
-        patch.object(stub, "wait_for_response", AsyncMock(return_value=None)) as mock_wait,
+        patch.object(stub, "publish_to_appsync", AsyncMock()) as mock_publish,
+        patch.object(stub, "wait_for_response", AsyncMock(return_value=response)) as mock_wait,
     ):
-        _run(stub.async_handler({}, context))
+        assert stub.handler(event, context) == OK
 
-    mock_wait.assert_called_once_with(mock_ws, "req-123", timeout=pytest.approx(expected))
-
-
-@patch("stelvio.bridge.remote.stub.function_stub.wait_for_response", new_callable=AsyncMock)
-@patch("stelvio.bridge.remote.stub.function_stub.publish_to_appsync", new_callable=AsyncMock)
-@patch("stelvio.bridge.remote.stub.function_stub.ensure_subscribed", new_callable=AsyncMock)
-@patch("stelvio.bridge.remote.stub.function_stub.get_or_create_connection", new_callable=AsyncMock)
-def test_wait_for_response_error_returns_500(
-    mock_get_connection,
-    mock_ensure_subscribed,
-    mock_publish,
-    mock_wait_response,
-    reset_global_state,
-):
-    """Should return 500 error when waiting for response fails."""
-    stub = reset_global_state
-
-    mock_ws = AsyncMock()
-    mock_get_connection.return_value = (mock_ws, True)
-    mock_wait_response.side_effect = Exception("Wait error")
-
-    event = {"httpMethod": "GET"}
-    context = make_lambda_context()
-
-    result = _run(stub.async_handler(event, context))
-
-    assert result["statusCode"] == 500
-    assert "Error waiting for response" in result["body"]
+    mock_wait.assert_called_once_with(mock_ws, ANY, timeout=pytest.approx(expected, abs=0.3))
+    # `stlv dev` is told the same limit, as a time
+    waits_until = mock_publish.call_args.args[2]["waitsUntil"]
+    assert waits_until == pytest.approx(time.time() + expected, abs=0.3)
 
 
 @patch("stelvio.bridge.remote.stub.function_stub.wait_for_response", new_callable=AsyncMock)
@@ -688,7 +862,7 @@ def test_large_event_gets_chunked(
     mock_wait_response.return_value = {
         "requestId": "req-123",
         "success": True,
-        "result": {"statusCode": 200},
+        "result": '{"statusCode": 200}',
     }
 
     # Create event large enough to require chunking
@@ -732,21 +906,24 @@ def test_chunked_response_gets_reassembled(
 
     # Create large response that will be chunked
     large_data = "x" * (MAX_CHUNK_SIZE * 2)
-    complete_response = {
-        "requestId": "req-123",
-        "success": True,
-        "result": {"statusCode": 200, "body": large_data},
-    }
+    chunks = []
 
-    # Split response into chunks (simulating what dev server would do)
-    chunks = split_message(complete_response, "req-123")
-    assert len(chunks) > 1  # Verify it actually gets chunked
+    async def next_chunk():
+        """What the dev server would send"""
+        if not chunks:
+            request_id = mock_publish.call_args.args[2]["requestId"]
+            complete_response = {
+                "requestId": request_id,
+                "success": True,
+                "result": json.dumps({"statusCode": 200, "body": large_data}),
+            }
+            chunks.extend(split_message(complete_response, request_id))
+            assert len(chunks) > 1  # Verify it actually gets chunked
+        return json.dumps({"type": "data", "event": json.dumps(chunks.pop(0))})
 
-    # Mock recv to return chunks as AppSync data events
-    chunk_events = [json.dumps({"type": "data", "event": json.dumps(chunk)}) for chunk in chunks]
-    mock_ws.recv = AsyncMock(side_effect=chunk_events)
+    mock_ws.recv = next_chunk
 
-    event = {"httpMethod": "GET"}
+    event = HTTP_GET
     context = make_lambda_context()
 
     result = _run(stub.async_handler(event, context))

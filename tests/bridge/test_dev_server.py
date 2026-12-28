@@ -3,6 +3,8 @@ import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+import websockets
+from websockets.asyncio.server import serve
 
 from stelvio.bridge.local import listener
 from stelvio.bridge.local.dtos import BridgeInvocationResult
@@ -53,9 +55,46 @@ def test_connect_to_appsync(mock_json_dumps, mock_b64encode, mock_connect):
     mock_connect.assert_called_once_with(
         "wss://realtime.example.com/event/realtime",
         subprotocols=["aws-appsync-event-ws", "header-encoded_auth"],
+        max_queue=None,
     )
     mock_ws.send.assert_called_once_with('{"type": "connection_init"}')
     assert result == mock_ws
+
+
+def test_connection_stays_alive_while_a_burst_of_requests_waits(monkeypatch):
+    """Nothing reads the requests while a handler runs. The connection must still answer pings, or
+    it is closed and `stlv dev` ends."""
+    real_connect = websockets.connect
+
+    async def burst():
+        pong = asyncio.get_running_loop().create_future()
+
+        async def appsync(ws):
+            await ws.recv()
+            await ws.send('{"type":"connection_ack"}')
+            for _ in range(40):
+                await ws.send('{"type":"data"}')
+                # After each one: a ping that arrives together with the last is answered anyway
+                await (await ws.ping())
+            pong.set_result(None)
+
+        async with serve(appsync, "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            monkeypatch.setattr(
+                listener.websockets,
+                "connect",
+                lambda _uri, **options: real_connect(
+                    f"ws://127.0.0.1:{port}", **{**options, "subprotocols": None, "proxy": None}
+                ),
+            )
+            ws = await connect_to_appsync(
+                {"http_endpoint": "h", "realtime_endpoint": "r", "api_key": "k"}
+            )
+            answered, _ = await asyncio.wait({pong}, timeout=5)
+            await ws.close()
+            return bool(answered)
+
+    assert _run(burst()), "stlv dev stops answering pings while requests wait"
 
 
 def test_subscribe_to_channel():
@@ -126,7 +165,7 @@ def test_publish_success(mock_json_loads, mock_publish_to_channel):
     expected_response = {
         "requestId": "test_id",
         "success": True,
-        "result": {"statusCode": 200, "body": "OK"},
+        "result": '{"statusCode": 200, "body": "OK"}',
     }
     mock_publish_to_channel.assert_called_once_with(
         mock_ws, "/stelvio/test-app/dev/out", expected_response, api_key
