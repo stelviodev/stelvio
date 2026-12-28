@@ -462,6 +462,56 @@ def test_link_that_fails_at_call_time_fails_the_lambda(dev, capsys):
     assert "vault is offline" in capsys.readouterr().out
 
 
+@mark.parametrize("error", [SystemExit("no vault"), asyncio.CancelledError("no vault")], ids=repr)
+def test_link_that_exits_or_cancels_fails_the_lambda(dev, error):
+    class Vault:
+        online = True
+
+        def link(self):
+            if not self.online:
+                raise error
+            return Link("vault", properties={"url": "https://vault"}, permissions=[])
+
+    vault = Vault()
+    dev.deploy("def main(event, context):\n    return event\n", links=[vault])
+    vault.online = False
+
+    with raises(Exception, match=r"^no vault$") as raised:
+        dev.call({"order": 1})
+
+    assert type(raised.value).__name__ == type(error).__name__
+    vault.online = True
+    assert dev.call({"order": 2}) == {"order": 2}
+
+
+def test_link_whose_output_fails_at_call_time_does_not_block_later_calls(dev):
+    class Vault:
+        online = True
+
+        def read(self, url):
+            if not self.online:
+                raise ConnectionError("vault is offline")
+            return url
+
+        def link(self):
+            url = pulumi.Output.from_input("https://vault").apply(self.read)
+            return Link("vault", properties={"url": url}, permissions=[])
+
+    vault = Vault()
+    dev.deploy(
+        "import os\ndef main(event, context):\n    return os.environ['STLV_VAULT_URL']\n",
+        links=[vault],
+    )
+    vault.online = False
+
+    with raises(Exception, match=r"^vault is offline$") as error:
+        dev.call({"order": 1})
+
+    assert type(error.value).__name__ == "ConnectionError"
+    vault.online = True
+    assert dev.call({"order": 2}) == "https://vault"
+
+
 def test_context_the_local_side_cannot_read_fails_the_lambda(dev):
     dev.deploy("def main(event, context):\n    return None\n")
 

@@ -396,7 +396,11 @@ class Function(
         # Every failure needs a reply, or the stub waits the Function's whole timeout for one
         try:
             new_environ = await self._get_environment_for_bridge_event()
-        except Exception as e:
+        except BaseException as e:
+            # Ctrl+C cancels this task, and the second one is a KeyboardInterrupt. What else gets
+            # here is a link's own, a SystemExit or CancelledError too.
+            if isinstance(e, KeyboardInterrupt) or asyncio.current_task().cancelling():
+                raise
             return _error_result(e)
         # Absent when the stub was deployed by an older Stelvio; not a dict only in a message
         # somebody else published. Only the stub's keys: nothing else in a bridge message may
@@ -469,26 +473,12 @@ class Function(
             **FunctionEnvVarsRegistry.get_env_vars(self),
             **self.config.environment,
         }
-        futures = []
-        loop = asyncio.get_running_loop()
-
         for key, value in env_vars.items():
             if isinstance(value, str):
                 new_environ[key] = value
             elif isinstance(value, pulumi.Output):
-                future = loop.create_future()
-                futures.append(future)
-
-                def set_env_var(v: str, key: str = key, future: asyncio.Future = future) -> None:
-                    try:
-                        new_environ[key] = str(v)
-                        loop.call_soon_threadsafe(future.set_result, None)
-                    except Exception as e:
-                        loop.call_soon_threadsafe(future.set_exception, e)
-
-                value.apply(set_env_var)
-        if futures:
-            await asyncio.gather(*futures)
+                # Not `apply`: it never calls back for an Output that failed
+                new_environ[key] = str(await value.future())
         return new_environ
 
 
