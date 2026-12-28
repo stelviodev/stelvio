@@ -163,6 +163,18 @@ def test_root_domain_gets_an_alias_record(pulumi_mocks, example_com_zone, zone_i
             ],
         },
     )
+    pulumi_mocks.assert_res_counts(
+        {
+            R.BUCKET: 1,
+            R.BUCKET_PUBLIC_ACCESS_BLOCK: 1,
+            R.BUCKET_POLICY: 1,
+            R.ORIGIN_ACCESS_CONTROL: 1,
+            R.DISTRIBUTION: 1,
+            R.CERTIFICATE: 1,
+            R.CERTIFICATE_VALIDATION: 1,
+            R.ROUTE53_RECORD: 2,  # the certificate's validation and the alias
+        }
+    )
 
 
 @mark.parametrize(
