@@ -1,20 +1,22 @@
-"""Behavioural tests that built-in DNS providers forward ResourceOptions."""
+"""DNS providers: they forward ResourceOptions, and which record a custom domain gets."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
 import pulumi
-from pytest import fixture, raises
+from pytest import fixture, mark, param, raises
 
 from stelvio.aws.acm import AcmValidatedDomain
+from stelvio.aws.cloudfront import Router
 from stelvio.aws.dns import Route53Dns
+from stelvio.aws.s3 import Bucket
 from stelvio.cloudflare.dns import CloudflareDns
 from stelvio.component import Component
 from stelvio.provider import ProviderStore
 
-from .conftest import assert_urn
-from .pulumi_mocks import R
+from .conftest import assert_urn, set_dns
+from .pulumi_mocks import TP, R, tid
 
 
 @dataclass(frozen=True)
@@ -107,3 +109,130 @@ def test_dns_adapter_without_opts_raises_type_error(pulumi_mocks, app_context_wi
     acm = AcmValidatedDomain("break-cert", domain_name="api.example.com")
     with raises(TypeError, match="opts"):
         _ = acm.resources
+
+
+def _deploy_router(domain: str, **kwargs) -> None:
+    router = Router("site", custom_domain=domain, **kwargs)
+    router.route("/", Bucket("files"))
+
+    @pulumi.runtime.test
+    def deploy():
+        return router.resources
+
+    deploy()
+
+
+def _deny_zone_lookups(monkeypatch, pulumi_mocks) -> None:
+    answer = pulumi_mocks.call
+
+    def call(args):
+        if args.token == "aws:route53/getRecords:getRecords":  # noqa: S105
+            raise PermissionError("AccessDenied: route53:ListResourceRecordSets on Z-EXAMPLE")
+        return answer(args)
+
+    monkeypatch.setattr(pulumi_mocks, "call", call)
+
+
+@mark.parametrize(
+    ("zone_id", "domain"),
+    [
+        param(lambda: "Z-EXAMPLE", "example.com", id="root"),
+        param(lambda: "Z-EXAMPLE", "Example.com.", id="case-and-trailing-dot"),
+        # An app that makes its own zone has the ID only as an Output.
+        param(lambda: pulumi.Output.from_input("Z-EXAMPLE"), "example.com", id="output-zone-id"),
+    ],
+)
+def test_root_domain_gets_an_alias_record(pulumi_mocks, example_com_zone, zone_id, domain):
+    set_dns(Route53Dns(zone_id=zone_id()))
+
+    _deploy_router(domain)
+
+    pulumi_mocks.assert_res(
+        "site-cloudfront-record",
+        R.ROUTE53_RECORD,
+        {
+            "zoneId": "Z-EXAMPLE",
+            "name": domain,
+            "type": "A",
+            "aliases": [
+                {
+                    "name": f"{tid(TP + 'site')}.cloudfront.net",
+                    "zoneId": "Z-CLOUDFRONT",
+                    "evaluateTargetHealth": False,
+                }
+            ],
+        },
+    )
+
+
+def test_subdomain_keeps_its_cname(pulumi_mocks, example_com_zone):
+    _deploy_router("www.example.com")
+
+    pulumi_mocks.assert_res(
+        "site-cloudfront-record",
+        R.ROUTE53_RECORD,
+        {
+            "zoneId": "Z-EXAMPLE",
+            "name": "www.example.com",
+            "type": "CNAME",
+            "records": [f"{tid(TP + 'site')}.cloudfront.net"],
+            "ttl": 1,
+        },
+    )
+
+
+def test_customized_plain_a_record_needs_no_zone_lookup(
+    pulumi_mocks, example_com_zone, monkeypatch
+):
+    _deny_zone_lookups(monkeypatch, pulumi_mocks)
+
+    _deploy_router(
+        "example.com",
+        customize={"record": {"record_type": "A", "value": "192.0.2.1", "ttl": 60}},
+    )
+
+    pulumi_mocks.assert_res(
+        "site-cloudfront-record",
+        R.ROUTE53_RECORD,
+        {
+            "zoneId": "Z-EXAMPLE",
+            "name": "example.com",
+            "type": "A",
+            "records": ["192.0.2.1"],
+            "ttl": 60,
+        },
+    )
+
+
+def test_failed_zone_lookup_stops_the_deploy(pulumi_mocks, example_com_zone, monkeypatch):
+    # A CNAME as fallback would be refused over a deployed alias and leave the stack stuck.
+    _deny_zone_lookups(monkeypatch, pulumi_mocks)
+
+    with raises(Exception, match="ListResourceRecordSets on Z-EXAMPLE"):
+        _deploy_router("example.com")
+
+    assert pulumi_mocks.created(R.ROUTE53_RECORD, TP + "site-cloudfront-record") == []
+
+
+def test_route53_subclass_decides_its_own_root_record(pulumi_mocks, example_com_zone):
+    class AliasDns(Route53Dns):
+        def create_record(  # noqa: PLR0913
+            self, resource_name, name, record_type, value, ttl=1, *, opts=None
+        ):
+            return super().create_record(resource_name, name, "A", "192.0.2.1", 77, opts=opts)
+
+    set_dns(AliasDns(zone_id="Z-EXAMPLE"))
+
+    _deploy_router("example.com")
+
+    pulumi_mocks.assert_res(
+        "site-cloudfront-record",
+        R.ROUTE53_RECORD,
+        {
+            "zoneId": "Z-EXAMPLE",
+            "name": "example.com",
+            "type": "A",
+            "records": ["192.0.2.1"],
+            "ttl": 77,
+        },
+    )

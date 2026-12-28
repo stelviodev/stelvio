@@ -15,6 +15,7 @@ from stelvio.aws.cloudfront.dtos import Route
 from stelvio.aws.cloudfront.js import default_404_function_js
 from stelvio.aws.cloudfront.origins.components.url import Url, url_origin_name
 from stelvio.aws.cloudfront.origins.registry import CloudfrontAdapterRegistry
+from stelvio.aws.dns import create_endpoint_record
 from stelvio.aws.function import Function, FunctionUrlConfig, FunctionUrlConfigDict
 from stelvio.aws.s3.s3 import Bucket
 from stelvio.component import Component, resource_name
@@ -246,7 +247,8 @@ class Router(Component[RouterResources, RouterCustomizationDict]):
 
         record = None
         if self.custom_domain:
-            record = context().dns.create_record(
+            record = create_endpoint_record(
+                context().dns,
                 resource_name=context().prefix(f"{self.name}-cloudfront-record"),
                 name=self.custom_domain,
                 **self._customizer(
@@ -258,6 +260,7 @@ class Router(Component[RouterResources, RouterCustomizationDict]):
                         "ttl": 1,
                     },
                 ),
+                endpoint_zone_id=distribution.hosted_zone_id,
                 opts=self._resource_opts(),
             )
 

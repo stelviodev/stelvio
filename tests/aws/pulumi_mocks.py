@@ -1,4 +1,5 @@
 import json
+import re
 from collections import Counter
 from enum import StrEnum
 from functools import cache
@@ -220,7 +221,9 @@ OUTPUT_TEMPLATES: dict[str, dict[str, Any]] = {
     },
     R.API_DOMAIN_NAME: {
         "cloudfrontDomainName": "d123456789.cloudfront.net",
+        "cloudfrontZoneId": "Z-REST-API-EDGE",
         "regionalDomainName": "d-{id}.execute-api.{region}.amazonaws.com",
+        "regionalZoneId": "Z-REST-API-REGIONAL",
     },
     # DynamoDB
     R.DYNAMO_TABLE: {"arn": "arn:aws:dynamodb:{region}:{account}:table/{name}"},
@@ -249,7 +252,7 @@ OUTPUT_TEMPLATES: dict[str, dict[str, Any]] = {
     R.DISTRIBUTION: {
         "arn": "arn:aws:cloudfront::{account}:distribution/{id}",
         "domainName": "{id}.cloudfront.net",
-        "hostedZoneId": "Z2FDTNDATAQYW2",  # CloudFront's hosted zone ID
+        "hostedZoneId": "Z-CLOUDFRONT",
     },
     R.ORIGIN_ACCESS_CONTROL: {"etag": "ETAG{id}"},
     R.CLOUDFRONT_FUNCTION: {
@@ -290,6 +293,7 @@ OUTPUT_TEMPLATES: dict[str, dict[str, Any]] = {
     R.APPSYNC_DOMAIN_NAME: {
         "arn": "arn:aws:appsync:{region}:{account}:domainnames/{in[domainName]}",
         "appsyncDomainName": "{id}.appsync-api.{region}.amazonaws.com",
+        "hostedZoneId": "Z-APPSYNC",
     },
     R.APPSYNC_DOMAIN_ASSOCIATION: {"id": "{id}"},
     # Cognito
@@ -304,7 +308,7 @@ OUTPUT_TEMPLATES: dict[str, dict[str, Any]] = {
     },
     R.USER_POOL_DOMAIN: {
         "cloudfrontDistribution": "d111111abcdef8.cloudfront.net",
-        "cloudfrontDistributionZoneId": "Z2FDTNDATAQYW2",
+        "cloudfrontDistributionZoneId": "Z-USER-POOL",
     },
     # SES
     R.EMAIL_IDENTITY: {
@@ -358,7 +362,7 @@ def _add_http_api_outputs(
         output_props["domainName"] = args.inputs.get("domainName", "api.example.com")
         output_props["domainNameConfiguration"] = {
             "targetDomainName": f"d-{resource_id}.execute-api.{region}.amazonaws.com",
-            "hostedZoneId": "Z2FDTNDATAQYW2",
+            "hostedZoneId": "Z-HTTP-API",
             "endpointType": "REGIONAL",
             "securityPolicy": "TLS_1_2",
             "certificateArn": args.inputs.get("domainNameConfiguration", {}).get(
@@ -374,6 +378,8 @@ class PulumiTestMocks(Mocks):
         super().__init__()
         self.created_resources: list[MockResourceArgs] = []
         self.api_protocols: dict[str, str] = {}
+        # Hosted zone ID -> its name, for zones that hold only what AWS puts in a new one
+        self.hosted_zones: dict[str, str] = {}
 
     def new_resource(self, args: MockResourceArgs) -> tuple[str, dict[str, Any]]:
         # Unlabelled types print as their raw token in `stlv diff`; this catches new ones.
@@ -482,8 +488,19 @@ class PulumiTestMocks(Mocks):
             ):
                 raise AssertionError(f"Unexpected SSM parameter lookup: {args.args['name']}")
             return {"name": args.args["name"], "value": "ami-test-arm64"}, []
+        if args.token == "aws:route53/getRecords:getRecords":  # noqa: S105
+            return {"resourceRecordSets": self._zone_records(args)}, []
 
         return {}, []
+
+    def _zone_records(self, args: MockCallArgs) -> list[dict[str, Any]] | None:
+        # The default provider has other credentials, so it can't see the app's zone.
+        if args.provider != provider_urn("stelvio-aws"):
+            raise AssertionError(f"Zone read through {args.provider or 'the default provider'}")
+        root = f"{self.hosted_zones.get(args.args['zoneId'])}."
+        if not re.search(args.args["nameRegex"], root):
+            return None  # the real answer for no match, not []
+        return [{"name": root, "type": "NS"}, {"name": root, "type": "SOA"}]
 
     def created(self, typ: R, name: str | None = None) -> list[MockResourceArgs]:
         """All created resources of type `typ`, optionally narrowed to one exact name.
