@@ -194,6 +194,36 @@ def test_read_param_missing_parameter_returns_none(home):
 # --- create_file: the lock, written only if none exists ---
 
 
+@mark.parametrize(
+    "answers",
+    [
+        param([("head_object", "404")], id="missing"),
+        param([("head_object", None), ("get_object", "NoSuchKey")], id="deleted-meanwhile"),
+    ],
+)
+def test_read_file_says_when_there_is_no_file(home, tmp_path, answers):
+    """The download asks for the size first, then for the content."""
+    home.init_storage("my-bucket")
+    stub = Stubber(home._s3)
+    for operation, code in answers:
+        if code:
+            stub.add_client_error(operation, code, http_status_code=404)
+        else:
+            stub.add_response(operation, {"ContentLength": 2, "ETag": '"a"'})
+
+    with stub:
+        assert home.read_file("lock/shop/dev.json", tmp_path / "lock.json") is False
+
+
+def test_read_file_raises_on_any_other_error(home, tmp_path):
+    home.init_storage("my-bucket")
+    stub = Stubber(home._s3)
+    stub.add_client_error("head_object", "403", http_status_code=403)
+
+    with stub, raises(ClientError, match="403"):
+        home.read_file("lock/shop/dev.json", tmp_path / "lock.json")
+
+
 def _s3_answers(home: AwsHome, tmp_path: Path, *codes: str | None) -> tuple[Stubber, Path]:
     """Each upload of the file gets the next answer: an error code, or None for success."""
     home.init_storage("bucket")

@@ -181,7 +181,8 @@ class AwsHome:
         try:
             self._s3.download_file(self._bucket, key, str(local_path))
         except ClientError as e:
-            if e.response["Error"]["Code"] == "404":
+            # `NoSuchKey`: deleted between the two requests of a download.
+            if e.response["Error"]["Code"] in ("404", "NoSuchKey"):
                 return False
             raise
         else:
