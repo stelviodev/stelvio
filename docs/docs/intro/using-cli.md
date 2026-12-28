@@ -80,6 +80,8 @@ Human-readable deploy output shows changed components as they finish, then print
 - `error`
 - final `summary`
 
+If the state could not be saved, the stream ends with an `error` event instead of `summary`. Its `errors` name the folder that holds the state and the command to run.
+
 !!! warning
     Shared environments ask for confirmation unless you use `--yes`.
     In JSON mode, Stelvio never prompts. `stlv deploy ENV --json` therefore requires `--yes`
@@ -151,6 +153,8 @@ stlv destroy staging --yes --stream
 - `error`
 - final `summary`
 
+It ends with an `error` event too if the state could not be saved.
+
 !!! danger
     This deletes everything. Always asks for confirmation unless you use `--yes`.
     In JSON mode, Stelvio never prompts. `stlv destroy --json` therefore always requires
@@ -168,7 +172,7 @@ stlv unlock staging --force
 
 **Options:**
 
-- `--force` - Release the lock even if the command ran on another machine. The state it kept there is lost.
+- `--force` - Release the lock even if the state folder is not here or can't be read. The state in it is lost.
 
 Run it when a command says "State is locked" and the command that holds the lock is no longer running. [When a deploy is interrupted](../concepts/state.md#when-a-deploy-is-interrupted) says where to run it and what to check afterwards.
 
@@ -259,7 +263,7 @@ stlv state repair
 stlv state repair -e staging
 ```
 
-Use after manual state edits or when Pulumi complains about missing resources.
+Use after manual state edits, when Pulumi complains about missing resources, or to clear the warning about a resource whose creation was interrupted. [Check AWS for it first](../concepts/state.md#resources-that-were-being-created): the repair removes the only record of it.
 
 ### system
 

@@ -44,10 +44,10 @@ Each Stelvio project has a `.stelvio/` directory in the project root:
 
 **`{timestamp}-{random}/`** (temporary working directory)
 
-- Created when running commands that need state (`diff`, `deploy`, `refresh`, `destroy`, `outputs`, `state` commands)
+- Created when running commands that need state (`diff`, `deploy`, `dev`, `refresh`, `destroy`, `outputs`, `state` commands)
 - Contains `.pulumi/stacks/{app}/{env}.json` - state downloaded from S3
 - Automatically deleted when command completes
-- If a command is interrupted, the directory may hold the only up-to-date state. Run `stlv unlock` first, then you can delete it
+- If a command is interrupted, the directory may hold the only up-to-date state. Run `stlv unlock [env]` for the environment it ran on first, then you can delete it
 
 ## Renaming Your App or Environment
 

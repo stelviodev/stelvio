@@ -43,7 +43,7 @@ If the last upload fails, the folder stays and the environment stays locked:
   Fix the cause, then on this machine: stlv unlock staging && stlv deploy staging
 ```
 
-`stlv unlock` uploads the kept state and releases the lock. The next deploy continues from there.
+`stlv unlock` uploads the kept state and releases the lock. The next deploy continues from there. The folder stays, and you can then delete it.
 
 ### What to do
 
@@ -53,7 +53,7 @@ If the last upload fails, the folder stays and the environment stays locked:
 | You pressed `Ctrl+C` once | Nothing. Stelvio waits for the resources in progress, saves and unlocks |
 | You pressed `Ctrl+C` twice, or the command or machine crashed | `stlv unlock staging` on the same machine |
 | The command ran on another machine | `stlv unlock staging` on that machine, in the same project folder |
-| That machine is gone, such as a CI runner | `stlv unlock staging --force` on any machine |
+| That machine is gone, such as a CI runner | `stlv unlock staging --force` on any machine. First check for a [saved folder](#in-ci): `--force` gives it up |
 
 ### If the machine is gone
 
@@ -66,7 +66,9 @@ Without the folder, `stlv unlock` stops, because the folder may hold resources t
   Run 'stlv unlock prod' there. If that machine is gone: stlv unlock prod --force
 ```
 
-With `--force`, Stelvio unlocks and continues with the last state it saved to S3. That is usually a few seconds old.
+You see the same if the folder was deleted, or if you are in another checkout of the project.
+
+With `--force`, Stelvio unlocks and continues with the last state it saved to S3. After a crash that is usually a few seconds old. If uploads were failing, for example after a login expired, it is as old as the last upload that worked. Resources created since then stay in AWS, and Stelvio doesn't know them.
 
 ### Resources that were being created
 
@@ -78,11 +80,22 @@ If a command stops in the middle of creating a resource, AWS may finish creating
   Check AWS. If it exists, delete it before you deploy, or you may get a second one.
 ```
 
+If the state already holds a resource under that name, only a second copy would be a leftover, and `stlv unlock` says which one to keep:
+
+```
+⚠ A second copy may exist: orders (SQS Queue)
+  Keep 'https://sqs.us-east-1.amazonaws.com/123456789012/shop-prod-orders-1a2b3c4', the one Stelvio manages. If AWS has another, delete only that one.
+```
+
+`stlv diff` and `stlv deploy` warn about the resource too. Once you have checked AWS, clear the warning with `stlv state repair -e prod`.
+
 `stlv refresh` does not find such a resource. It only updates resources that are already in the state, for example after someone changed one in the AWS console.
 
 ### In CI
 
-A cancelled job is [stopped within seconds](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-cancellation), so it ends like a crash. The environment stays locked, and you run `stlv unlock prod --force`. Two settings make this rare and safer. For GitHub Actions:
+A cancelled job is [stopped within seconds](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-cancellation), so it ends like a crash and the environment stays locked. If the job saved its state folder, as below, use that. Otherwise run `stlv unlock prod --force`.
+
+In GitHub Actions, `cancel-in-progress: false` keeps a new push from cancelling a running deploy, and an upload step keeps the state folder:
 
 ```yaml
 concurrency:
@@ -104,10 +117,10 @@ jobs:
           if-no-files-found: ignore
 ```
 
-The last step keeps the state folder of a deploy that could not save it. Download the artifact, put the folder back in `.stelvio/` of your project, and run `stlv unlock prod`.
+The last step uploads the state folder when a deploy was cancelled or could not save its state. Download the artifact, put the folder back in `.stelvio/` of your project with its hidden `.pulumi` folder, and run `stlv unlock prod`. Don't use `--force` first: without the lock, `stlv unlock` no longer uploads the folder.
 
 !!! warning
-    The state holds resource names, ARNs and settings of your app. Anyone who can download the artifact can read them. Don't use this step in a public repository.
+    The state holds resource names, ARNs and settings of your app, including the environment variables of your functions in plain text. Anyone who can read the repository can download the artifact. Don't use this step in a public repository.
 
 ## Renaming
 

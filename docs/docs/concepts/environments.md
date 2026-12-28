@@ -45,7 +45,7 @@ This is useful when:
 - You want to use something other than your computer username
 
 !!! info
-    The `.stelvio/` folder contains personal settings and caches - add it to `.gitignore`.
+    The `.stelvio/` folder contains personal settings, caches and, after an [interrupted command](state.md#when-a-deploy-is-interrupted), state that is not in S3 yet. Add it to `.gitignore`.
 
 ## Using Environments
 
