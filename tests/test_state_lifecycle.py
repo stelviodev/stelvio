@@ -371,6 +371,61 @@ def test_locked_environment_refuses_the_run(command, stlv, home, pulumi, project
     assert _work_folders(project) == []
 
 
+def test_run_that_loses_the_race_for_the_lock_is_refused(stlv, home, pulumi, project) -> None:
+    winner = {"command": "deploy", "created": "2026-03-17T12:00:00+00:00", "update_id": "other"}
+    home.just_before("write", LOCK, lambda: home.files.update({LOCK: json.dumps(winner).encode()}))
+    pulumi.script = lambda stack: stack.save("orders")
+
+    result = stlv(*DEPLOY)
+
+    assert result.exit_code == 4
+    assert json.loads(home.files[LOCK]) == winner
+    assert STATE not in home.files
+    assert _work_folders(project) == []
+
+
+def test_failed_lock_write_leaves_the_lock_of_another_run(stlv, home) -> None:
+    other = {"command": "deploy", "created": "2026-03-17T12:00:00+00:00", "update_id": "other"}
+    home.files[LOCK] = json.dumps(other).encode()
+    home.fail("write", LOCK, ConnectionError("network down"))
+
+    with raises(ConnectionError, match="network down"):
+        stlv(*DEPLOY)
+
+    assert json.loads(home.files[LOCK]) == other
+
+
+def test_lock_released_while_a_run_reads_it_goes_to_that_run(stlv, home, pulumi) -> None:
+    other = {"command": "deploy", "created": "2026-03-17T12:00:00+00:00", "update_id": "other"}
+    home.files[LOCK] = json.dumps(other).encode()
+    home.just_before("read", LOCK, lambda: home.files.pop(LOCK))
+    pulumi.script = lambda stack: stack.save("orders")
+
+    result = stlv(*DEPLOY)
+
+    assert result.exit_code == 0
+    assert resource_names(home.files[STATE]) == ["orders"]
+    assert LOCK not in home.files
+
+
+def test_run_whose_lock_landed_on_a_lost_answer_goes_on(stlv, home, pulumi, project) -> None:
+    """The AWS client sends a request again when the answer is lost, and the second one finds
+    the lock of the first."""
+
+    def first_request_lands() -> None:
+        [folder] = _work_folders(project)
+        home.files[LOCK] = (folder / "lock.json").read_bytes()
+
+    home.just_before("write", LOCK, first_request_lands)
+    pulumi.script = lambda stack: stack.save("orders")
+
+    result = stlv(*DEPLOY)
+
+    assert result.exit_code == 0
+    assert resource_names(home.files[STATE]) == ["orders"]
+    assert LOCK not in home.files
+
+
 @mark.parametrize(
     "command",
     [("diff", "dev"), ("outputs", "dev"), ("state", "list", "--env", "dev")],

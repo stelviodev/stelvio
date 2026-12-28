@@ -34,6 +34,11 @@ class Home(Protocol):
         """Upload file from local_path."""
         ...
 
+    def create_file(self, key: str, local_path: Path) -> bool:
+        """Upload file from local_path only if key does not exist yet, in one atomic step.
+        Returns False if it does."""
+        ...
+
     def delete_file(self, key: str) -> None:
         """Delete file."""
         ...

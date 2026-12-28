@@ -66,6 +66,7 @@ class FakeHome:
         self.failed_uploads: list[str] = []
         self._failures: list[_Failure] = []
         self._next_write_takes = 0.0
+        self._before: dict[tuple[str, str], Callable[[], None]] = {}
         self._changed = threading.Condition()
 
     def fail(
@@ -80,11 +81,18 @@ class FakeHome:
         """Raise `error` for keys under `prefix`; with `after`, once storage has done the work."""
         self._failures.append(_Failure(operation, prefix, error, once, after))
 
+    def just_before(
+        self, operation: Literal["read", "write"], key: str, action: Callable[[], None]
+    ) -> None:
+        """Run `action` once, between the run's last step and this one: another machine's move."""
+        self._before[operation, key] = action
+
     def slow_down_next_write(self, seconds: float) -> None:
         self._next_write_takes = seconds
 
     @contextmanager
     def _operation(self, operation: str, key: str) -> Iterator[None]:
+        self._before.pop((operation, key), lambda: None)()
         with self._changed:
             found = [f for f in self._failures if f.matches(operation, key)]
             if found and found[0].once:
@@ -136,6 +144,14 @@ class FakeHome:
         with self._operation("write", key):
             self.files[key] = data
             self.uploads.append((key, data))
+
+    def create_file(self, key: str, local_path: Path) -> bool:
+        with self._operation("write", key):
+            if key in self.files:
+                return False
+            self.files[key] = local_path.read_bytes()
+            self.uploads.append((key, self.files[key]))
+            return True
 
     def delete_file(self, key: str) -> None:
         with self._operation("delete", key):

@@ -592,15 +592,6 @@ class CommandRun:
         """Acquire lock. Raises StateLocked if already locked."""
         key = LOCK_KEY.format(app=self._app_name, env=self.env)
 
-        if lock_info := self._read_lock():
-            raise StateLockedError(
-                command=lock_info["command"],
-                created=lock_info["created"],
-                update_id=lock_info["update_id"],
-                env=self.env,
-            )
-
-        # Create lock file
         lock_info = {
             "created": datetime.now(UTC).isoformat(),
             "update_id": self._update_id,
@@ -610,16 +601,32 @@ class CommandRun:
         lock_path = self._workdir / "lock.json"
         lock_path.write_text(json.dumps(lock_info))
         try:
-            self._home.write_file(key, lock_path)
+            holder = self._write_lock(key, lock_path)
         except BaseException:
             # The write may have reached storage before it failed or Ctrl-C came.
             written = self._read_lock()
             self._locked = written is not None and written["update_id"] == self._update_id
             raise
+        if holder:
+            raise StateLockedError(
+                command=holder["command"],
+                created=holder["created"],
+                update_id=holder["update_id"],
+                env=self.env,
+            )
         self._locked = True
 
         # Create update record (audit trail)
         self._create_update()
+
+    def _write_lock(self, key: str, lock_path: Path) -> dict | None:
+        """Write our lock if there is none. Returns the lock of the run that holds it instead."""
+        while not self._home.create_file(key, lock_path):
+            # No lock any more: it was released since, so try again.
+            if existing := self._read_lock():
+                # Ours: the client resent the request after the first one had landed.
+                return None if existing["update_id"] == self._update_id else existing
+        return None
 
     def _read_lock(self) -> dict | None:
         key = LOCK_KEY.format(app=self._app_name, env=self.env)

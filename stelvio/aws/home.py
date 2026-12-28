@@ -45,6 +45,8 @@ _AUTH_CODES = frozenset(
 # botocore's order: AWS_DEFAULT_PROFILE wins over AWS_PROFILE.
 _PROFILE_VARS = ("AWS_DEFAULT_PROFILE", "AWS_PROFILE")
 
+_CREATE_ATTEMPTS = 3
+
 
 @contextmanager
 def convert_aws_errors(profile: str | None, region: str | None) -> Iterator[None]:
@@ -181,6 +183,25 @@ class AwsHome:
     def write_file(self, key: str, local_path: Path) -> None:
         """Upload file to S3."""
         self._s3.upload_file(str(local_path), self._bucket, key)
+
+    def create_file(self, key: str, local_path: Path) -> bool:
+        """Upload file to S3 only if the key does not exist. Returns False if it does."""
+        for attempt in range(_CREATE_ATTEMPTS):
+            try:
+                self._s3.put_object(
+                    Bucket=self._bucket, Key=key, Body=local_path.read_bytes(), IfNoneMatch="*"
+                )
+            except ClientError as e:
+                code = e.response["Error"]["Code"]
+                if code == "PreconditionFailed":
+                    return False
+                # A delete of the key landed during the upload; S3 asks to send it again.
+                conflict = code == "ConditionalRequestConflict"
+                if not conflict or attempt == _CREATE_ATTEMPTS - 1:
+                    raise
+            else:
+                break
+        return True
 
     def delete_file(self, key: str) -> None:
         """Delete file from S3."""

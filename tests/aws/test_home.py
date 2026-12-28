@@ -1,6 +1,8 @@
 """AwsHome through its public surface: a wrong or missing AWS setup gives one short
 message with the profile and a fix; anything else keeps its original exception."""
 
+from pathlib import Path
+
 from botocore.exceptions import ClientError, NoCredentialsError
 from botocore.stub import Stubber
 from pytest import fixture, mark, param, raises
@@ -187,3 +189,50 @@ def test_stlv_debug_keeps_original_exception(hermetic_aws, monkeypatch):
 def test_read_param_missing_parameter_returns_none(home):
     with _aws_rejects(home, "ParameterNotFound"):
         assert home.read_param("/stlv/bootstrap") is None
+
+
+# --- create_file: the lock, written only if none exists ---
+
+
+def _s3_answers(home: AwsHome, tmp_path: Path, *codes: str | None) -> tuple[Stubber, Path]:
+    """Each upload of the file gets the next answer: an error code, or None for success."""
+    home.init_storage("bucket")
+    (tmp_path / "lock.json").write_text("{}")
+    request = {"Bucket": "bucket", "Key": "lock.json", "Body": b"{}", "IfNoneMatch": "*"}
+    stub = Stubber(home._s3)
+    for code in codes:
+        if code:
+            stub.add_client_error("put_object", code, expected_params=request)
+        else:
+            stub.add_response("put_object", {}, request)
+    return stub, tmp_path / "lock.json"
+
+
+@mark.parametrize(
+    ("answers", "created"),
+    [
+        param([None], True, id="no-file-yet"),
+        param(["PreconditionFailed"], False, id="exists"),
+        param(["ConditionalRequestConflict", None], True, id="deleted-meanwhile"),
+        param(["ConditionalRequestConflict", "PreconditionFailed"], False, id="other-was-faster"),
+    ],
+)
+def test_create_file_says_whether_it_wrote_the_file(home, tmp_path, answers, created):
+    stub, path = _s3_answers(home, tmp_path, *answers)
+    with stub:
+        assert home.create_file("lock.json", path) is created
+    stub.assert_no_pending_responses()
+
+
+@mark.parametrize(
+    "answers",
+    [
+        param(["AccessDenied"], id="other-error"),
+        param(["ConditionalRequestConflict"] * 3, id="conflict-that-stays"),
+    ],
+)
+def test_create_file_raises_when_it_cannot_tell(home, tmp_path, answers):
+    stub, path = _s3_answers(home, tmp_path, *answers)
+    with stub, raises(ClientError, match=answers[-1]):
+        home.create_file("lock.json", path)
+    stub.assert_no_pending_responses()
