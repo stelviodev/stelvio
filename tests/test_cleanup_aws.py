@@ -548,14 +548,17 @@ def test_cleanup_keeps_a_zone_whose_delegation_it_could_not_delete(clean_up_by_n
     fake = _FakeZones(
         {
             "ZTEST": (_TEST_ZONE, [(_LEFTOVER, "NS")]),
-            "ZLEFT": (_LEFTOVER, [(_LEFTOVER, "NS"), (_LEFTOVER, "SOA")]),
+            "ZLEFT": (_LEFTOVER, [(_LEFTOVER, "NS"), (_LEFTOVER, "SOA"), (_LEFTOVER, "A")]),
         }
     )
     fake.throttled = "ZTEST"
 
     assert clean_up_by_name(fake) == (0, 2)
 
-    assert set(fake.zones) == {"ZTEST", "ZLEFT"}
+    assert fake.zones == {
+        "ZTEST": (_TEST_ZONE, [(_LEFTOVER, "NS")]),
+        "ZLEFT": (_LEFTOVER, [(_LEFTOVER, "NS"), (_LEFTOVER, "SOA"), (_LEFTOVER, "A")]),
+    }
 
 
 def test_cleanup_without_the_test_zone_keeps_throwaway_zones(clean_up_by_name, monkeypatch):
