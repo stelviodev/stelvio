@@ -134,15 +134,21 @@ def _deny_zone_lookups(monkeypatch, pulumi_mocks) -> None:
 
 
 @mark.parametrize(
-    ("zone_id", "domain"),
+    ("zone_id", "domain", "existing"),
     [
-        param(lambda: "Z-EXAMPLE", "example.com", id="root"),
-        param(lambda: "Z-EXAMPLE", "Example.com.", id="case-and-trailing-dot"),
+        param(lambda: "Z-EXAMPLE", "example.com", [], id="root"),
+        param(lambda: "Z-EXAMPLE", "example.com", [("example.com", "A")], id="redeploy"),
+        param(lambda: "Z-EXAMPLE", "Example.com.", [], id="case-and-trailing-dot"),
         # An app that makes its own zone has the ID only as an Output.
-        param(lambda: pulumi.Output.from_input("Z-EXAMPLE"), "example.com", id="output-zone-id"),
+        param(
+            lambda: pulumi.Output.from_input("Z-EXAMPLE"), "example.com", [], id="output-zone-id"
+        ),
     ],
 )
-def test_root_domain_gets_an_alias_record(pulumi_mocks, example_com_zone, zone_id, domain):
+def test_root_domain_gets_an_alias_record(
+    pulumi_mocks, example_com_zone, zone_id, domain, existing
+):
+    pulumi_mocks.zone_records = existing
     set_dns(Route53Dns(zone_id=zone_id()))
 
     _deploy_router(domain)
@@ -198,6 +204,25 @@ def test_subdomain_keeps_its_cname(pulumi_mocks, example_com_zone, existing):
         },
     )
     assert record.provider == provider_urn("stelvio-aws")
+
+
+def test_subdomain_customized_without_a_ttl_gets_the_default(pulumi_mocks, example_com_zone):
+    _deploy_router(
+        "www.example.com",
+        customize={"record": lambda props: {"record_type": "CNAME", "value": props["value"]}},
+    )
+
+    pulumi_mocks.assert_res(
+        "site-cloudfront-record",
+        R.ROUTE53_RECORD,
+        {
+            "zoneId": "Z-EXAMPLE",
+            "name": "www.example.com",
+            "type": "CNAME",
+            "records": [f"{tid(TP + 'site')}.cloudfront.net"],
+            "ttl": 1,
+        },
+    )
 
 
 @pulumi.runtime.test
