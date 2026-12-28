@@ -70,7 +70,9 @@ See [REST API Custom Domains](../components/aws/rest-api.md#custom-domains) and 
 
     `domain_name="example.com"` works the same way. DNS allows no CNAME at the root (apex) of a zone, so on Route 53 Stelvio creates an [alias A record](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resource-record-sets-choosing-alias-non-alias.html) there: Route 53's own record type, which points at the AWS endpoint and is allowed at the root. Subdomains get a CNAME. On Cloudflare the root gets a CNAME too, which Cloudflare [flattens](https://developers.cloudflare.com/dns/cname-flattening/).
 
-    The Route 53 alias answers over IPv4 only. If the root already has an A record, delete it before you deploy: Stelvio doesn't overwrite it.
+    The Route 53 alias answers over IPv4 only. If the root already has an A or AAAA record, delete it before you deploy: Stelvio doesn't overwrite an A record, and an old AAAA record keeps sending IPv6 visitors to the old site.
+
+    Cognito is the exception: AWS [requires an A record on the parent](https://docs.aws.amazon.com/cognito/latest/developerguide/cognito-user-pools-add-custom-domain.html) of a user pool's domain, and the parent of `example.com` is `com`. Use a subdomain such as `auth.example.com`, with an A record on `example.com`.
 
 ## Per-component DNS override
 
