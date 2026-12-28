@@ -462,7 +462,7 @@ def run_unlock(env: str, *, force: bool = False) -> None:
         return
 
     saved = unlocked.last_saved_at
-    saved_at = f" Its state was last saved at {format_local_time(saved)}." if saved else ""
+    saved_at = f" Its state was last saved at {escape(format_local_time(saved))}." if saved else ""
     console.print(f"[bold green]✓[/bold green] '{env}' unlocked.{saved_at}", highlight=False)
     if unlocked.saved_from:
         console.print(

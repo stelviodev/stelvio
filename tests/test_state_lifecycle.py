@@ -464,6 +464,16 @@ def test_refusal_says_where_the_other_run_is(place, where, stlv, home) -> None:
     )
 
 
+@mark.parametrize("field", ["command", "created"])
+def test_refusal_shows_the_text_of_the_lock_as_it_is(field, stlv, home) -> None:
+    home.files[LOCK] = _lock_of_another_machine(**{field: "x[/nope]"})
+
+    result = stlv(*DEPLOY)
+
+    assert result.exit_code == 4
+    assert "x[/nope]" in result.output
+
+
 def test_run_that_loses_the_race_for_the_lock_is_refused(stlv, home, pulumi, project) -> None:
     winner = {"command": "deploy", "created": "2026-03-17T12:00:00+00:00", "update_id": "other"}
     home.just_before("write", LOCK, lambda: home.files.update({LOCK: json.dumps(winner).encode()}))
@@ -892,6 +902,17 @@ def test_unlock_says_when_the_kept_state_was_saved_and_what_was_being_created(
         "⚠ Was being created when the run stopped: invoices (SQS Queue)",
         CHECK_AWS,
     ]
+
+
+def test_unlock_shows_a_save_time_it_cannot_read_as_it_is(stlv, home) -> None:
+    home.files[LOCK] = _lock_of_another_machine()
+    home.files[STATE] = state_json("orders", saved_at="x[/nope]").encode()
+
+    result = stlv("unlock", "dev", "--force")
+
+    assert result.output.splitlines()[-1] == (
+        "✓ 'dev' unlocked. Its state was last saved at x[/nope]."
+    )
 
 
 def test_unlock_that_cannot_read_the_state_keeps_the_lock_and_names_it_the_next_time(

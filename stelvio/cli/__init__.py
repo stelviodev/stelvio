@@ -164,10 +164,10 @@ def _handle_cli_error(
             operation=operation, env=env, error=error, exit_code=code, stream=stream_output
         )
     elif isinstance(error, StateLockedError):
-        lock_time = format_local_time(error.created)
+        lock_time = escape(format_local_time(error.created))
         console.print("\n[bold red]✗ State is locked[/bold red]")
         console.print(
-            f"  Environment '{error.env}' is locked by '[cyan]{error.command}[/cyan]' "
+            f"  Environment '{error.env}' is locked by '[cyan]{escape(error.command)}[/cyan]' "
             f"since [cyan]{lock_time}[/cyan]{escape(error.where)}",
             highlight=False,
             soft_wrap=True,
