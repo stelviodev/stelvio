@@ -194,6 +194,17 @@ def test_read_param_missing_parameter_returns_none(home):
 # --- create_file: the lock, written only if none exists ---
 
 
+def test_write_param_replaces_the_old_value(home):
+    stub = Stubber(home._ssm)
+    request = {"Name": "/stlv/bootstrap", "Value": "new", "Type": "String", "Overwrite": True}
+    stub.add_response("put_parameter", {}, request)
+
+    with stub:
+        home.write_param("/stlv/bootstrap", "new")
+
+    stub.assert_no_pending_responses()
+
+
 @mark.parametrize(
     "answers",
     [

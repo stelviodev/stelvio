@@ -15,6 +15,7 @@ from typing import Literal
 from pulumi.automation import LocalWorkspaceOptions, OpType
 from pulumi.automation.events import (
     EngineEvent,
+    ResOpFailedEvent,
     ResOutputsEvent,
     StepEventMetadata,
     StepEventStateMetadata,
@@ -218,6 +219,12 @@ class FakeStack:
         )
         event = ResOutputsEvent(metadata=metadata)
         self._on_event(EngineEvent(next(self._sequence), 1000, res_outputs_event=event))
+
+    def fail(self, name: str) -> None:
+        """Send the event of a resource that could not be created."""
+        metadata = StepEventMetadata(op=OpType.CREATE, urn=_urn(name), type=_TYPE, provider="")
+        event = ResOpFailedEvent(metadata=metadata, status=1, steps=1)
+        self._on_event(EngineEvent(next(self._sequence), 1000, res_op_failed_event=event))
 
     def summarize(self) -> None:
         """Send the event that ends an operation."""

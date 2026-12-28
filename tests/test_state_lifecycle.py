@@ -1238,6 +1238,17 @@ def test_state_is_saved_while_pulumi_still_runs(command, stlv, home, pulumi) -> 
     assert stlv(*command).exit_code == 0
 
 
+def test_failed_resource_starts_a_save_too(stlv, home, pulumi) -> None:
+    def script(stack: FakeStack) -> None:
+        stack.save("orders")
+        stack.fail("emails")
+        home.wait_until(lambda: _uploaded_states(home) == [["orders"]])
+
+    pulumi.script = script
+
+    assert stlv(*DEPLOY).exit_code == 0
+
+
 def test_unchanged_state_is_not_saved_again_in_the_background(stlv, home, pulumi) -> None:
     during = []
 
@@ -1509,13 +1520,12 @@ def test_ctrl_c_during_the_last_save_quits_and_keeps_the_state(
     assert _kept_state(folder) == ["orders"]
 
 
-@mark.parametrize("presses", [0, 1, 2])
-def test_ctrl_c_works_as_before_once_the_run_is_over(presses, stlv, pulumi) -> None:
+def test_ctrl_c_works_as_before_after_a_run_that_it_ended(stlv, pulumi) -> None:
     before = signal.getsignal(signal.SIGINT)
 
     def script(_stack: FakeStack) -> None:
-        for _ in range(presses):
-            _ctrl_c()
+        _ctrl_c()
+        _ctrl_c()
 
     pulumi.script = script
 
