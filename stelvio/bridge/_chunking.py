@@ -219,7 +219,7 @@ def publish_refusal(message: dict) -> list | None:
     event under `failed`."""
     match message.get("type"):
         case "publish_error":
-            return message.get("errors", [])
+            return message.get("errors") or []
         case "publish_success":
             return message.get("failed") or None
     return None

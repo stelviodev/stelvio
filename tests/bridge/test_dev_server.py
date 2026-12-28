@@ -368,8 +368,9 @@ class FakeWs:
         (KeyError("context"), "KeyError: 'context'"),
         (ConnectionError("handler failed"), "ConnectionError: handler failed"),
         (ValueError("bad name \ud83d"), "ValueError: bad name \\ud83d"),
+        (ValueError("no [/x] in :secret:"), "ValueError: no [/x] in :secret:"),
     ],
-    ids=["key_error", "connection_error", "character_the_terminal_cannot_write"],
+    ids=["key_error", "connection_error", "character_the_terminal_cannot_write", "markup"],
 )
 def test_main_keeps_listening_after_a_message_the_handler_cannot_process(
     monkeypatch, capsys, error, expected_log
@@ -394,15 +395,16 @@ def test_main_keeps_listening_after_a_message_the_handler_cannot_process(
 
 
 def test_main_shows_what_appsync_refused_and_keeps_listening(monkeypatch):
+    # A terminal that takes less than UTF-8 must not end the server
     terminal = io.TextIOWrapper(io.BytesIO(), encoding="ascii")
     monkeypatch.setattr(sys, "stdout", terminal)
     config = AppSyncResource(api_id="id", http_endpoint="h", realtime_endpoint="r", api_key="k")
     messages = [
-        {"type": "publish_error", "errors": ["é"]},
+        {"type": "publish_error", "errors": ["é :secret:"]},
+        {"type": "publish_error"},
         {"type": "publish_success", "successful": [{"index": 0}], "failed": []},
         {"type": "publish_success", "successful": [], "failed": [{"index": 0}]},
     ]
-    # A terminal that takes less than UTF-8 must not end the server
     websocket = FakeWs(json.dumps(message) for message in messages)
     monkeypatch.setattr(listener, "discover_or_create_appsync", lambda *_: config)
     monkeypatch.setattr(listener, "connect_to_appsync", AsyncMock(return_value=websocket))
@@ -411,7 +413,8 @@ def test_main_shows_what_appsync_refused_and_keeps_listening(monkeypatch):
     _run(listener.main("us-east-1", "default", "app", "dev"))
 
     terminal.seek(0)
-    assert terminal.read().splitlines()[-2:] == [
-        "AppSync refused an answer: ['\\xe9']",
+    assert terminal.read().splitlines()[-3:] == [
+        "AppSync refused an answer: ['\\xe9 :secret:']",
+        "AppSync refused an answer: []",
         "AppSync refused an answer: [{'index': 0}]",
     ]

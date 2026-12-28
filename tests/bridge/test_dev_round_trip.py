@@ -369,7 +369,8 @@ def test_request_with_half_an_emoji_fails_at_once(dev):
     """AppSync refuses it, so it never reaches the handler."""
     dev.deploy("def main(event, context):\n    return event\n")
 
-    with raises(Exception, match=r"AppSync refused the request: .*InvalidEventException"):
+    refused = r"^AppSync refused the request, so nothing was run: .*InvalidEventException.* emoji "
+    with raises(Exception, match=refused):
         dev.call({"name": "\ud83d"})
 
     assert dev.call({"name": "whole \U0001f600"}) == {"name": "whole \U0001f600"}

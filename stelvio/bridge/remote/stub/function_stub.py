@@ -197,7 +197,11 @@ async def wait_for_response(
 
             refusal = stlv_chunking.publish_refusal(data)
             if refusal is not None:
-                raise ConnectionError(f"AppSync refused the request: {refusal}")
+                raise _dev_failure(
+                    f"AppSync refused the request, so nothing was run: {refusal}",
+                    hint="The usual cause is half an emoji in a text of the event, from a client "
+                    "that cut the text in the middle of one. Send the text whole.",
+                )
 
             # Check if this is a data message
             if data.get("type") == "data":
@@ -361,8 +365,11 @@ async def async_handler(event: object, context: object) -> object:
     try:
         response = await wait_for_response(ws, request_id, timeout=waits_until - time.time())
         timings["wait"] = int((time.time() - t_wait_start) * 1000)
-    except Exception as e:
+    except _InvocationError:
         # AppSync may refuse the other chunks of this request too: the next call must not read that
+        _drop_connection()
+        raise
+    except Exception as e:
         _drop_connection()
         raise _dev_failure(f"Error waiting for response: {e!s}") from e
 

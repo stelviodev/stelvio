@@ -137,10 +137,15 @@ def test_call_after_a_timeout_gets_its_answer_on_a_new_connection(reset_global_s
     assert_subscribed(healthy)
 
 
-def test_refused_request_fails_at_once_and_the_next_call_works(reset_global_state, monkeypatch):
+@pytest.mark.parametrize(
+    ("errors", "shown"), [('["denied"]', "['denied']"), ("null", "[]")], ids=["listed", "null"]
+)
+def test_refused_request_fails_at_once_and_the_next_call_works(
+    reset_global_state, monkeypatch, errors, shown
+):
     stub = reset_global_state
     # AppSync refuses each part of a large request on its own
-    refusal = '{"type":"publish_error","errors":["denied"]}'
+    refusal = f'{{"type":"publish_error","errors":{errors}}}'
     refusing = Socket([ACK, SUBSCRIBED, refusal, refusal])
     healthy = Socket([ACK, SUBSCRIBED, answer])
     monkeypatch.setattr(stub.websockets, "connect", AsyncMock(side_effect=[refusing, healthy]))
@@ -148,7 +153,9 @@ def test_refused_request_fails_at_once_and_the_next_call_works(reset_global_stat
     result = stub.handler(HTTP_GET, make_lambda_context("first"))
 
     assert json.loads(result["body"]) == {
-        "error": "Error waiting for response: AppSync refused the request: ['denied']"
+        "error": f"AppSync refused the request, so nothing was run: {shown}",
+        "hint": "The usual cause is half an emoji in a text of the event, from a client that cut "
+        "the text in the middle of one. Send the text whole.",
     }
     refusing.transport.abort.assert_called_once_with()
     assert stub.handler({}, make_lambda_context("second")) == OK
