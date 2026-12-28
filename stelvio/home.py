@@ -11,9 +11,12 @@ class Home(Protocol):
 
     # Params (SSM in AWS, KV in Cloudflare, etc.)
     def read_param(self, name: str) -> str | None: ...
-    def write_param(
-        self, name: str, value: str, description: str = "", *, secure: bool = False
-    ) -> None: ...
+    def write_param(self, name: str, value: str) -> None: ...
+
+    def create_secret_param(self, name: str, value: str, description: str) -> bool:
+        """Write an encrypted param only if name does not exist yet, in one atomic step.
+        Returns False if it does."""
+        ...
 
     # Storage init (S3 bucket in AWS, directory locally, etc.)
     def init_storage(self, name: str | None = None) -> str:
@@ -34,12 +37,13 @@ class Home(Protocol):
         """Upload file from local_path."""
         ...
 
-    def delete_file(self, key: str) -> None:
-        """Delete file."""
+    def create_file(self, key: str, local_path: Path) -> bool:
+        """Upload file from local_path only if key does not exist yet, in one atomic step.
+        Returns False if it does."""
         ...
 
-    def file_exists(self, key: str) -> bool:
-        """Check if file exists."""
+    def delete_file(self, key: str) -> None:
+        """Delete file."""
         ...
 
     def delete_prefix(self, prefix: str) -> None:

@@ -6,13 +6,14 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Literal, cast
 
 from pulumi.automation import DiffKind, EngineEvent, OpType
-from rich.console import Console, Group
+from rich.console import Group
 from rich.live import Live
 from rich.markup import escape
 from rich.spinner import Spinner
 from rich.text import Text
 
 from stelvio.component import ComponentRegistry
+from stelvio.console import Console
 from stelvio.rich_deployment_diffs import (
     _get_nested_value,
     format_property_diff_lines,
@@ -483,7 +484,11 @@ class RichDeploymentHandler:
             clean_message = (
                 "A previous deploy appears to have been interrupted while creating this resource."
             )
-            hint = "Run `stlv state repair` to clear stale pending operations."
+            # The check comes first: the repair drops the only trace of the resource.
+            hint = (
+                "Check AWS for a copy Stelvio doesn't know, "
+                f"then run `stlv state repair -e {self.environment}`."
+            )
 
         warning_key = (clean_urn, clean_message, hint)
         if warning_key in self._seen_warnings:
@@ -504,6 +509,12 @@ class RichDeploymentHandler:
             self.live.refresh()
             self.live.stop()
             self.live_started = False
+
+    def stop_display(self) -> None:
+        """End everything that redraws, so that text can follow and the cursor is back."""
+        self._stop_live()
+        if self.cleanup_status is not None:
+            self.cleanup_status.stop()
 
     def _handle_summary(self) -> None:
         self._stop_live()
@@ -858,9 +869,7 @@ class RichDeploymentHandler:
         `failed` forces the error ending: a CommandError raised before any resource event
         (program exception, provider setup) leaves `failed_count` at 0.
         """
-        self._stop_live()
-        if self.cleanup_status is not None:
-            self.cleanup_status.stop()
+        self.stop_display()
 
         minutes, seconds = get_total_duration(self.start_time)
         time_str = f"{minutes}m {seconds}s" if minutes > 0 else f"{seconds}s"

@@ -268,6 +268,27 @@ def _pending_operation_urn(operation: dict) -> str | None:
     return None
 
 
+def resources_being_created(state: dict) -> dict[str, str | None]:
+    """URNs of the resources whose creation was cut off, so AWS may have made them unknown to the
+    state. The value is the id of the live resource the state holds under the same URN, if any:
+    the entry is then a replacement made before the old one goes, or left from an older run. In a
+    replacement made after, Pulumi has deleted the old one, so it doesn't count as live."""
+    deployment = _get_deployment(state) or {}
+    ids = {
+        resource["urn"]: resource.get("id")
+        for resource in deployment.get("resources") or []
+        if not resource.get("delete") and not resource.get("pendingReplacement")
+    }
+    operations = deployment.get("pending_operations") or []
+    urns = [_pending_operation_urn(op) for op in operations if op.get("type") == "creating"]
+    return {urn: ids.get(urn) for urn in urns if urn}
+
+
+def last_saved_at(state: dict) -> str | None:
+    """ISO time of Pulumi's last write to the state."""
+    return ((_get_deployment(state) or {}).get("manifest") or {}).get("time")
+
+
 def remove_resource(state: dict, urn: str) -> list[Mutation]:
     """Remove resource from state and return mutations applied.
 

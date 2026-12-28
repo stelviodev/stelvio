@@ -1,7 +1,11 @@
 """AwsHome through its public surface: a wrong or missing AWS setup gives one short
 message with the profile and a fix; anything else keeps its original exception."""
 
+import io
+from pathlib import Path
+
 from botocore.exceptions import ClientError, NoCredentialsError
+from botocore.response import StreamingBody
 from botocore.stub import Stubber
 from pytest import fixture, mark, param, raises
 
@@ -187,3 +191,150 @@ def test_stlv_debug_keeps_original_exception(hermetic_aws, monkeypatch):
 def test_read_param_missing_parameter_returns_none(home):
     with _aws_rejects(home, "ParameterNotFound"):
         assert home.read_param("/stlv/bootstrap") is None
+
+
+def test_write_param_replaces_the_old_value(home):
+    stub = Stubber(home._ssm)
+    request = {"Name": "/stlv/bootstrap", "Value": "new", "Type": "String", "Overwrite": True}
+    stub.add_response("put_parameter", {}, request)
+
+    with stub:
+        home.write_param("/stlv/bootstrap", "new")
+
+    stub.assert_no_pending_responses()
+
+
+# --- read_file: False only when there is no file ---
+
+
+def test_read_file_downloads_the_file(home, tmp_path):
+    home.init_storage("my-bucket")
+    request = {"Bucket": "my-bucket", "Key": "lock/shop/dev.json"}
+    size = {"ContentLength": 2, "ETag": '"a"'}
+    stub = Stubber(home._s3)
+    stub.add_response("head_object", size, request)
+    stub.add_response(
+        "get_object",
+        size | {"Body": StreamingBody(io.BytesIO(b"{}"), 2)},
+        request,
+    )
+
+    with stub:
+        assert home.read_file("lock/shop/dev.json", tmp_path / "lock.json") is True
+
+    assert (tmp_path / "lock.json").read_text() == "{}"
+
+
+def test_read_file_says_when_there_is_no_file(home, tmp_path):
+    home.init_storage("my-bucket")
+    stub = Stubber(home._s3)
+    stub.add_client_error("head_object", "404", http_status_code=404)
+
+    with stub:
+        assert home.read_file("lock/shop/dev.json", tmp_path / "lock.json") is False
+
+
+def test_read_file_says_when_the_file_is_deleted_during_the_download(home, tmp_path):
+    """The download asks for the size first, then for the content."""
+    home.init_storage("my-bucket")
+    stub = Stubber(home._s3)
+    stub.add_response("head_object", {"ContentLength": 2, "ETag": '"a"'})
+    stub.add_client_error("get_object", "NoSuchKey", http_status_code=404)
+
+    with stub:
+        assert home.read_file("lock/shop/dev.json", tmp_path / "lock.json") is False
+
+
+def test_read_file_raises_on_any_other_error(home, tmp_path):
+    home.init_storage("my-bucket")
+    stub = Stubber(home._s3)
+    stub.add_client_error("head_object", "403", http_status_code=403)
+
+    with stub, raises(ClientError, match="403"):
+        home.read_file("lock/shop/dev.json", tmp_path / "lock.json")
+
+
+# --- create_file: the lock, written only if none exists ---
+
+
+def _s3_answers(home: AwsHome, tmp_path: Path, *codes: str | None) -> tuple[Stubber, Path]:
+    """Each upload of the file gets the next answer: an error code, or None for success."""
+    home.init_storage("bucket")
+    (tmp_path / "lock.json").write_text("{}")
+    request = {"Bucket": "bucket", "Key": "lock.json", "Body": b"{}", "IfNoneMatch": "*"}
+    stub = Stubber(home._s3)
+    for code in codes:
+        if code:
+            stub.add_client_error("put_object", code, expected_params=request)
+        else:
+            stub.add_response("put_object", {}, request)
+    return stub, tmp_path / "lock.json"
+
+
+@mark.parametrize(
+    ("answers", "created"),
+    [
+        param([None], True, id="no-file-yet"),
+        param(["PreconditionFailed"], False, id="exists"),
+        param(["ConditionalRequestConflict", None], True, id="deleted-meanwhile"),
+        param(["ConditionalRequestConflict", "PreconditionFailed"], False, id="other-was-faster"),
+    ],
+)
+def test_create_file_says_whether_it_wrote_the_file(home, tmp_path, answers, created):
+    stub, path = _s3_answers(home, tmp_path, *answers)
+    with stub:
+        assert home.create_file("lock.json", path) is created
+    stub.assert_no_pending_responses()
+
+
+@mark.parametrize(
+    "answers",
+    [
+        param(["AccessDenied"], id="other-error"),
+        param(["ConditionalRequestConflict"] * 3, id="conflict-that-stays"),
+    ],
+)
+def test_create_file_raises_when_it_cannot_tell(home, tmp_path, answers):
+    stub, path = _s3_answers(home, tmp_path, *answers)
+    with stub, raises(ClientError, match=answers[-1]):
+        home.create_file("lock.json", path)
+    stub.assert_no_pending_responses()
+
+
+# --- create_secret_param: the passphrase, written only if none exists ---
+
+
+def _ssm_answers_put(home: AwsHome, code: str | None) -> Stubber:
+    request = {
+        "Name": "/stlv/passphrase/shop/dev",
+        "Value": "secret",
+        "Type": "SecureString",
+        "Description": "keep",
+        "Overwrite": False,
+    }
+    stub = Stubber(home._ssm)
+    if code:
+        stub.add_client_error("put_parameter", code, expected_params=request)
+    else:
+        stub.add_response("put_parameter", {"Version": 1}, request)
+    return stub
+
+
+@mark.parametrize(
+    ("answer", "created"),
+    [
+        param(None, True, id="no-parameter-yet"),
+        param("ParameterAlreadyExists", False, id="exists"),
+    ],
+)
+def test_create_secret_param_says_whether_it_wrote_the_parameter(home, answer, created):
+    with _ssm_answers_put(home, answer):
+        assert home.create_secret_param("/stlv/passphrase/shop/dev", "secret", "keep") is created
+
+
+def test_create_secret_param_raises_on_any_other_error(home):
+    with (
+        _ssm_answers_put(home, "AccessDeniedException"),
+        raises(ClientError, match="AccessDeniedException"),
+    ):
+        home.create_secret_param("/stlv/passphrase/shop/dev", "secret", "keep")

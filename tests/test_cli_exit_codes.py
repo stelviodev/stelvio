@@ -1,5 +1,7 @@
 import json
 import multiprocessing
+import os
+import subprocess
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -323,3 +325,24 @@ def test_cli_exits_even_when_a_thread_pool_worker_never_finishes(argv, expected)
     process.kill()
 
     assert exit_code == expected
+
+
+def test_cli_whose_output_nobody_reads_ends_in_silence_with_its_own_exit_code() -> None:
+    """As in `stlv -v deploy --help | true`: the console prints first, then Click prints the help
+    to the same stream itself."""
+    argv = ["-v", "deploy", "--help"]
+    reader, writer = os.pipe()
+    os.close(reader)
+    try:
+        result = subprocess.run(  # noqa: S603
+            [sys.executable, "-c", "from stelvio.cli import main; main()", *argv],
+            stdout=writer,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    finally:
+        os.close(writer)
+
+    assert (result.returncode, result.stderr) == (0, "")

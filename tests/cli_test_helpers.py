@@ -97,6 +97,7 @@ class FakeCommandRun:
     ) -> None:
         self.app_name = app_name
         self.has_deployed = has_deployed
+        self.interrupted = False
         self.stack = FakeStack(outputs)
         self._state = state
 
@@ -115,7 +116,7 @@ class FakeCommandRun:
     def stop_partial_push(self) -> None:
         return None
 
-    def push_state(self) -> None:
+    def push_state(self, state=None) -> None:
         return None
 
     def create_state_snapshot(self) -> None:

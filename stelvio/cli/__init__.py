@@ -17,11 +17,11 @@ from typing import NoReturn
 
 import click
 from platformdirs import user_log_dir
-from rich.console import Console
 from rich.logging import RichHandler
 from rich.markup import escape
 
 from stelvio.cli.commands import (
+    format_local_time,
     run_deploy,
     run_destroy,
     run_dev,
@@ -40,7 +40,14 @@ from stelvio.cli.init_command import (
     stelvio_art,
 )
 from stelvio.command_run import get_environment_confirmation_info
-from stelvio.exceptions import StateLockedError, StelvioProjectError, StelvioValidationError
+from stelvio.console import Console
+from stelvio.exceptions import (
+    StateLockedError,
+    StateNotSavedError,
+    StelvioProjectError,
+    StelvioValidationError,
+    UnlockStoppedError,
+)
 from stelvio.git import (
     copy_from_github,
     find_parent_git_repo,
@@ -53,6 +60,7 @@ from stelvio.project import clean_name, get_dot_stelvio_dir, get_user_env, save_
 from stelvio.pulumi import ensure_pulumi
 
 console = Console()
+error_console = Console(stderr=True)
 
 app_logger = logging.getLogger("stelvio")
 # Set the logger to capture ALL messages from 'stelvio' internally
@@ -86,14 +94,13 @@ class CliExitCode(IntEnum):
     STATE_LOCKED = 4
 
 
-def _format_lock_time(created: str) -> str:
-    """Format ISO timestamp to local time for display."""
-    try:
-        dt = datetime.fromisoformat(created)
-        local_dt = dt.astimezone()  # Convert to local timezone
-        return local_dt.strftime("%Y-%m-%d %H:%M:%S")
-    except ValueError:
-        return created
+# What the commands that run Pulumi show as a message; anything else is a crash.
+_REPORTED_ERRORS = (
+    StelvioProjectError,
+    StelvioValidationError,
+    StateLockedError,
+    StateNotSavedError,
+)
 
 
 def _validate_exclusive_flags(json_output: bool, stream_output: bool) -> None:
@@ -117,6 +124,9 @@ def _emit_json_cli_error(
     stream: bool = False,
 ) -> None:
     """Build and emit a JSON/stream error payload."""
+    messages = [str(error)]
+    if isinstance(error, StateNotSavedError) and error.operation_error:
+        messages.insert(0, error.operation_error)
     payload = {
         "operation": operation,
         "app": None,
@@ -124,7 +134,7 @@ def _emit_json_cli_error(
         "timestamp": datetime.now().astimezone().isoformat(),
         "status": "failed",
         "exit_code": int(exit_code),
-        "errors": [{"message": str(error)}],
+        "errors": [{"message": message} for message in messages],
     }
     if stream:
         payload["event"] = "error"
@@ -150,20 +160,30 @@ def _handle_cli_error(
     else:
         code = CliExitCode.OPERATION_FAILED
 
+    if isinstance(error, (StateNotSavedError, UnlockStoppedError)):
+        logger.error("State not saved", exc_info=error)
+
     if (json_output or stream_output) and operation is not None:
         _emit_json_cli_error(
             operation=operation, env=env, error=error, exit_code=code, stream=stream_output
         )
     elif isinstance(error, StateLockedError):
-        lock_time = _format_lock_time(error.created)
+        lock_time = escape(format_local_time(error.created))
         console.print("\n[bold red]✗ State is locked[/bold red]")
         console.print(
-            f"  Environment '{error.env}' is locked by '[cyan]{error.command}[/cyan]' "
-            f"since [cyan]{lock_time}[/cyan]",
+            f"  Environment '{error.env}' is locked by '[cyan]{escape(error.command)}[/cyan]' "
+            f"since [cyan]{lock_time}[/cyan]{escape(error.where)}",
             highlight=False,
+            soft_wrap=True,
         )
-        console.print("\n  If you're sure no other operation is running, force unlock with:")
+        console.print("\n  If it is no longer running, run this in the project folder it ran in:")
         console.print(f"  [bold]stlv unlock {error.env}[/bold]\n")
+    elif isinstance(error, (StateNotSavedError, UnlockStoppedError)):
+        # stderr: with `| tee log`, Ctrl-C ends the reader of stdout too.
+        # soft_wrap: a wrapped line breaks the command a user copies.
+        error_console.print(
+            f"[bold red]✗[/bold red] {escape(str(error))}", highlight=False, soft_wrap=True
+        )
     else:
         console.print(f"[red]{escape(str(error))}[/red]")
 
@@ -370,7 +390,7 @@ def deploy(
             json_output=json_output,
             stream_output=stream_output,
         )
-    except (StelvioProjectError, StelvioValidationError, StateLockedError) as e:
+    except _REPORTED_ERRORS as e:
         _handle_cli_error(e, **error_ctx)
     except Exception as e:
         if json_output or stream_output:
@@ -394,9 +414,7 @@ def dev(env: str | None, yes: bool, show_unchanged: bool) -> None:
                 console.print("Deployment cancelled.")
                 return
         run_dev(env, show_unchanged=show_unchanged)
-    except (StelvioProjectError, StelvioValidationError) as e:
-        _handle_cli_error(e)
-    except StateLockedError as e:
+    except _REPORTED_ERRORS as e:
         _handle_cli_error(e)
 
 
@@ -412,7 +430,7 @@ def refresh(env: str | None, json_output: bool) -> None:
     try:
         env = determine_env(env, require_explicit_in_ci=True, command_name="refresh")
         run_refresh(env, json_output=json_output)
-    except (StelvioProjectError, StelvioValidationError, StateLockedError) as e:
+    except _REPORTED_ERRORS as e:
         _handle_cli_error(e, operation="refresh", env=env, json_output=json_output)
     except Exception as e:
         if json_output:
@@ -445,7 +463,7 @@ def destroy(env: str | None, yes: bool, json_output: bool, stream_output: bool) 
                 json_output, stream_output, "destroy requires --yes to avoid interactive prompts."
             )
         run_destroy(env, skip_confirm=yes, json_output=json_output, stream_output=stream_output)
-    except (StelvioProjectError, StelvioValidationError, StateLockedError) as e:
+    except _REPORTED_ERRORS as e:
         _handle_cli_error(e, **error_ctx)
     except Exception as e:
         if json_output or stream_output:
@@ -455,23 +473,21 @@ def destroy(env: str | None, yes: bool, json_output: bool, stream_output: bool) 
 
 @click.command()
 @click.argument("env", default=None, required=False)
-def unlock(env: str | None) -> None:
+@click.option(
+    "--force",
+    is_flag=True,
+    help="Unlock even if the state the command kept is not here or can't be read. "
+    "That state is lost.",
+)
+def unlock(env: str | None, force: bool) -> None:
     """
-    Force unlock state. Use when a previous command was interrupted and left state locked.
+    Upload the state an interrupted command left on this machine, then release its lock.
     """
     ensure_pulumi()
     try:
         env = determine_env(env)
-        lock_info = run_unlock(env)
-        if lock_info:
-            lock_time = _format_lock_time(lock_info["created"])
-            console.print(
-                f"[bold green]✓ Unlocked[/bold green] "
-                f"(was locked by '{lock_info['command']}' since {lock_time})"
-            )
-        else:
-            console.print(f"[yellow]No lock found for environment '{env}'[/yellow]")
-    except (StelvioProjectError, StelvioValidationError) as e:
+        run_unlock(env, force=force)
+    except (*_REPORTED_ERRORS, UnlockStoppedError) as e:
         _handle_cli_error(e)
 
 

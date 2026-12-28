@@ -18,8 +18,9 @@ from typing import TYPE_CHECKING
 import requests
 from platformdirs import user_config_dir
 from pulumi.automation.errors import CommandError
-from rich.console import Console
 from rich.markup import escape
+
+from stelvio.console import Console
 
 if TYPE_CHECKING:
     from stelvio.rich_deployment_handler import RichDeploymentHandler

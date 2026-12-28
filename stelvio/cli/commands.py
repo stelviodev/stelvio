@@ -1,11 +1,12 @@
 import logging
 import os
 import traceback
+from collections.abc import Callable
 from contextlib import AbstractContextManager, nullcontext
+from datetime import datetime
 from typing import NoReturn
 
 from pulumi.automation import CommandError
-from rich.console import Console
 from rich.markup import escape
 from rich.status import Status
 
@@ -21,7 +22,8 @@ from stelvio.cli.json_output import (
     stream_writer,
 )
 from stelvio.cli.state_rendering import format_state_tree_lines
-from stelvio.command_run import CommandRun, force_unlock
+from stelvio.command_run import CommandRun, unlock
+from stelvio.console import Console
 from stelvio.provider import ProviderStore
 from stelvio.pulumi import _show_simple_error, print_operation_header
 from stelvio.rich_deployment_handler import RichDeploymentHandler
@@ -44,9 +46,19 @@ console = Console()
 logger = logging.getLogger(__name__)
 
 
+def format_local_time(iso_time: str) -> str:
+    """Format ISO timestamp to local time for display."""
+    try:
+        dt = datetime.fromisoformat(iso_time)
+        local_dt = dt.astimezone()  # Convert to local timezone
+        return local_dt.strftime("%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return iso_time
+
+
 def _clean_stale_caches() -> None:
-    # Runs before the final state push: a failed cleanup (another stlv run on this project
-    # removing the same dirs) must not skip it.
+    # A failed cleanup (another stlv run on this project removing the same dirs) must not fail
+    # the command.
     try:
         clean_stale_dependency_caches()
     except OSError:
@@ -107,6 +119,32 @@ def _loading(*, enabled: bool = True) -> AbstractContextManager[Status]:
     """Spinner that stops on exit, so a failing CommandRun.__enter__ leaves no residue."""
     status = console.status("Loading app...")
     return status if enabled else nullcontext(status)
+
+
+def _run_pulumi(
+    run: CommandRun,
+    operation: Callable[..., object],
+    handler: RichDeploymentHandler,
+    *,
+    show_error: bool,
+) -> CommandError | None:
+    """Run a Pulumi operation and save the state it leaves. Returns the operation's error.
+
+    The error is shown after the save, so that a print that fails can't skip it."""
+    error: CommandError | None = None
+    run.start_partial_push()
+    try:
+        try:
+            operation(on_event=run.event_handler(display=handler))
+        except CommandError as e:
+            run.operation_error = error = e
+        finally:
+            run.stop_partial_push()
+        run.push_state()
+    finally:
+        if error and show_error:
+            _show_simple_error(error, handler)
+    return error
 
 
 def _best_effort_outputs(run: CommandRun) -> dict[str, object]:
@@ -262,19 +300,11 @@ def run_deploy(
             live_enabled=not (json_output or stream_output),
             stream_writer=stream_writer() if stream_output else None,
         )
-        error_exc: CommandError | None = None
-        run.start_partial_push()
-        try:
-            run.stack.up(on_event=run.event_handler(display=display_handler))
+        error_exc = _run_pulumi(
+            run, run.stack.up, display_handler, show_error=not (json_output or stream_output)
+        )
+        if not error_exc:
             _clean_stale_caches()
-        except CommandError as e:
-            error_exc = e
-            if not json_output and not stream_output:
-                _show_simple_error(e, display_handler)
-        finally:
-            run.stop_partial_push()
-
-        run.push_state()
         run.create_state_snapshot()
         run.complete_update(errors=[str(error_exc)] if error_exc else None)
 
@@ -310,18 +340,9 @@ def run_dev(env: str, show_unchanged: bool = False) -> None:
         display_handler = RichDeploymentHandler(
             run.app_name, env, "deploy", show_unchanged=show_unchanged, dev_mode=True
         )
-        error_exc: CommandError | None = None
-        run.start_partial_push()
-        try:
-            run.stack.up(on_event=run.event_handler(display=display_handler))
+        error_exc = _run_pulumi(run, run.stack.up, display_handler, show_error=True)
+        if not error_exc:
             _clean_stale_caches()
-        except CommandError as e:
-            error_exc = e
-            _show_simple_error(e, display_handler)
-        finally:
-            run.stop_partial_push()
-
-        run.push_state()
         run.create_state_snapshot()
         run.complete_update(errors=[str(error_exc)] if error_exc else None)
 
@@ -330,6 +351,8 @@ def run_dev(env: str, show_unchanged: bool = False) -> None:
 
         grouped = group_outputs(run.load_state(), run.stack.outputs())
         display_handler.show_completion(output_lines=format_outputs(grouped))
+    if run.interrupted:
+        raise KeyboardInterrupt  # Pulumi had already finished, but the user wants out
     # TODO: Here lock is released but maybe we could  find a way to keep lock until dev mode is
     #       finished.
 
@@ -356,18 +379,9 @@ def run_refresh(env: str, *, json_output: bool = False) -> None:
         display_handler = RichDeploymentHandler(
             run.app_name, env, "refresh", live_enabled=not json_output
         )
-        error_exc: CommandError | None = None
-        run.start_partial_push()
-        try:
-            run.stack.refresh(on_event=run.event_handler(display=display_handler))
-        except CommandError as e:
-            error_exc = e
-            if not json_output:
-                _show_simple_error(e, display_handler)
-        finally:
-            run.stop_partial_push()
-
-        run.push_state()
+        error_exc = _run_pulumi(
+            run, run.stack.refresh, display_handler, show_error=not json_output
+        )
         run.complete_update(errors=[str(error_exc)] if error_exc else None)
 
         if error_exc:
@@ -404,18 +418,9 @@ def run_destroy(
             live_enabled=not (json_output or stream_output),
             stream_writer=stream_writer() if stream_output else None,
         )
-        error_exc: CommandError | None = None
-        run.start_partial_push()
-        try:
-            run.stack.destroy(on_event=run.event_handler(display=display_handler))
-        except CommandError as e:
-            error_exc = e
-            if not json_output and not stream_output:
-                _show_simple_error(e, display_handler)
-        finally:
-            run.stop_partial_push()
-
-        run.push_state()
+        error_exc = _run_pulumi(
+            run, run.stack.destroy, display_handler, show_error=not (json_output or stream_output)
+        )
 
         # Delete snapshots only if all resources were destroyed
         deployment = run.stack.export_stack()
@@ -441,10 +446,48 @@ def run_destroy(
         )
 
 
-def run_unlock(env: str) -> dict | None:
-    """Returns lock info if lock existed, None otherwise."""
+def run_unlock(env: str, *, force: bool = False) -> None:
     with _loading():
-        return force_unlock(env)
+        unlocked = unlock(env, force=force)
+    if unlocked is None:
+        console.print(f"[yellow]No lock found for environment '{env}'[/yellow]")
+        return
+
+    saved = unlocked.last_saved_at
+    saved_at = f" Its state was last saved at {escape(format_local_time(saved))}." if saved else ""
+    console.print(f"[bold green]✓[/bold green] '{env}' unlocked.{saved_at}", highlight=False)
+    if unlocked.saved_from:
+        console.print(
+            f"  It was kept in {unlocked.saved_from}, which can be deleted now.",
+            highlight=False,
+            soft_wrap=True,
+        )
+    # Named as `deploy` names them in its own warning.
+    describe = RichDeploymentHandler(
+        unlocked.app_name, env, "refresh", live_enabled=False
+    ).describe_urn
+    unknown = [urn for urn, live_id in unlocked.being_created.items() if not live_id]
+    for urn in unknown:
+        console.print(
+            "[bold yellow]⚠[/bold yellow] Was being created when the run stopped: "
+            f"{escape(describe(urn))}",
+            highlight=False,
+            soft_wrap=True,
+        )
+    if unknown:
+        console.print(
+            "  Check AWS. If it exists, delete it before you deploy, or you may get a second one.",
+            soft_wrap=True,
+        )
+    for urn, live_id in unlocked.being_created.items():
+        if live_id:
+            console.print(
+                f"[bold yellow]⚠[/bold yellow] A second copy may exist: {escape(describe(urn))}\n"
+                f"  Keep '{escape(live_id)}', the one Stelvio manages. "
+                "If AWS has another, delete only that one.",
+                highlight=False,
+                soft_wrap=True,
+            )
 
 
 def run_outputs(

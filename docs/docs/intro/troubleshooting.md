@@ -44,10 +44,10 @@ Each Stelvio project has a `.stelvio/` directory in the project root:
 
 **`{timestamp}-{random}/`** (temporary working directory)
 
-- Created when running commands that need state (`diff`, `deploy`, `refresh`, `destroy`, `outputs`, `state` commands)
+- Created when running commands that need state (`diff`, `deploy`, `dev`, `refresh`, `destroy`, `outputs`, `state` commands)
 - Contains `.pulumi/stacks/{app}/{env}.json` - state downloaded from S3
 - Automatically deleted when command completes
-- If a command crashes, leftover directories can be safely deleted
+- If a command is interrupted, the directory may hold the only up-to-date state. Run `stlv unlock [env]` for the environment it ran on first, then you can delete it
 
 ## Renaming Your App or Environment
 
@@ -57,18 +57,16 @@ See [State Management - Renaming](../concepts/state.md#renaming) for how to safe
 
 ### State Lock Errors
 
-If you kill deploy/destroy operation while running or something crashes 
-unexpectedly you might not be able to deploy. 
+**Problem:** A command stops with "State is locked", and nothing else is running. An earlier command was killed, crashed or could not save its state.
 
-**Problem:** You get "Stack is currently being updated"
+**Solution:** On the machine where that command ran, in the same project folder:
 
-**Solution:**
 ```bash
 stlv unlock
 stlv unlock staging
 ```
 
-Only use this if you're certain no other deployment is actually running.
+Only use this if you're certain no other deployment is actually running. If that machine is gone, see [When a deploy is interrupted](../concepts/state.md#when-a-deploy-is-interrupted).
 
 ### AWS Credential Issues
 

@@ -5381,7 +5381,7 @@ def test_interrupted_create_hint_survives_the_urn_cut_when_the_event_carries_the
         ⚠ 1 warning
           test-fn-d-r (IAM Role):
             A previous deploy appears to have been interrupted while creating this resource.
-            Hint: Run `stlv state repair` to clear stale pending operations.
+            Hint: Check AWS for a copy Stelvio doesn't know, then run `stlv state repair -e dev`.
         """)
 
 
@@ -5497,7 +5497,7 @@ def test_interrupted_create_warning_is_user_friendly_and_actionable():
         ⚠ 1 warning
           test-fn-d-r (IAM Role):
             A previous deploy appears to have been interrupted while creating this resource.
-            Hint: Run `stlv state repair` to clear stale pending operations.
+            Hint: Check AWS for a copy Stelvio doesn't know, then run `stlv state repair -e dev`.
         """)
 
     # the JSON surface carries the hint as its own field, plus the resource type parsed
@@ -5506,7 +5506,8 @@ def test_interrupted_create_warning_is_user_friendly_and_actionable():
         {
             "message": "A previous deploy appears to have been interrupted while creating"
             " this resource.",
-            "hint": "Run `stlv state repair` to clear stale pending operations.",
+            "hint": "Check AWS for a copy Stelvio doesn't know, "
+            "then run `stlv state repair -e dev`.",
             "resource": "aws:iam/role:Role",
         }
     ]

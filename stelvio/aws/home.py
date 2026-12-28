@@ -45,6 +45,8 @@ _AUTH_CODES = frozenset(
 # botocore's order: AWS_DEFAULT_PROFILE wins over AWS_PROFILE.
 _PROFILE_VARS = ("AWS_DEFAULT_PROFILE", "AWS_PROFILE")
 
+_CREATE_ATTEMPTS = 3
+
 
 @contextmanager
 def convert_aws_errors(profile: str | None, region: str | None) -> Iterator[None]:
@@ -124,16 +126,23 @@ class AwsHome:
                     return None
                 raise
 
-    def write_param(
-        self, name: str, value: str, description: str = "", *, secure: bool = False
-    ) -> None:
-        self._ssm.put_parameter(
-            Name=name,
-            Value=value,
-            Type="SecureString" if secure else "String",
-            Description=description,
-            Overwrite=True,
-        )
+    def write_param(self, name: str, value: str) -> None:
+        self._ssm.put_parameter(Name=name, Value=value, Type="String", Overwrite=True)
+
+    def create_secret_param(self, name: str, value: str, description: str) -> bool:
+        try:
+            self._ssm.put_parameter(
+                Name=name,
+                Value=value,
+                Type="SecureString",
+                Description=description,
+                Overwrite=False,
+            )
+        except ClientError as e:
+            if e.response["Error"]["Code"] == "ParameterAlreadyExists":
+                return False
+            raise
+        return True
 
     def init_storage(self, name: str | None = None) -> str:
         """Initialize S3 bucket. If name is None, generate and create. Returns bucket name."""
@@ -172,7 +181,8 @@ class AwsHome:
         try:
             self._s3.download_file(self._bucket, key, str(local_path))
         except ClientError as e:
-            if e.response["Error"]["Code"] == "404":
+            # `NoSuchKey`: deleted between the two requests of a download.
+            if e.response["Error"]["Code"] in ("404", "NoSuchKey"):
                 return False
             raise
         else:
@@ -182,20 +192,28 @@ class AwsHome:
         """Upload file to S3."""
         self._s3.upload_file(str(local_path), self._bucket, key)
 
+    def create_file(self, key: str, local_path: Path) -> bool:
+        """Upload file to S3 only if the key does not exist. Returns False if it does."""
+        for attempt in range(_CREATE_ATTEMPTS):
+            try:
+                self._s3.put_object(
+                    Bucket=self._bucket, Key=key, Body=local_path.read_bytes(), IfNoneMatch="*"
+                )
+            except ClientError as e:
+                code = e.response["Error"]["Code"]
+                if code == "PreconditionFailed":
+                    return False
+                # A delete of the key landed during the upload; S3 asks to send it again.
+                conflict = code == "ConditionalRequestConflict"
+                if not conflict or attempt == _CREATE_ATTEMPTS - 1:
+                    raise
+            else:
+                break
+        return True
+
     def delete_file(self, key: str) -> None:
         """Delete file from S3."""
         self._s3.delete_object(Bucket=self._bucket, Key=key)
-
-    def file_exists(self, key: str) -> bool:
-        """Check if file exists in S3."""
-        try:
-            self._s3.head_object(Bucket=self._bucket, Key=key)
-        except ClientError as e:
-            if e.response["Error"]["Code"] == "404":
-                return False
-            raise
-        else:
-            return True
 
     def delete_prefix(self, prefix: str) -> None:
         """Delete all files with given prefix."""
