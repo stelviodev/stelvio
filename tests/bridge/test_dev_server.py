@@ -1,5 +1,7 @@
 import asyncio
+import io
 import json
+import sys
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -421,32 +423,34 @@ def test_handle_bridge_event_with_empty_event_string():
     assert result is None
 
 
+class FakeWs:
+    def __init__(self, messages):
+        self._messages = iter(messages)
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        try:
+            return next(self._messages)
+        except StopIteration:
+            raise StopAsyncIteration from None
+
+
 @pytest.mark.parametrize(
     ("error", "expected_log"),
     [
         (KeyError("context"), "KeyError: 'context'"),
         (ConnectionError("handler failed"), "ConnectionError: handler failed"),
+        (ValueError("bad name \ud83d"), "ValueError: bad name \\ud83d"),
     ],
-    ids=["key_error", "connection_error"],
+    ids=["key_error", "connection_error", "character_the_terminal_cannot_write"],
 )
 def test_main_keeps_listening_after_a_message_the_handler_cannot_process(
     monkeypatch, capsys, error, expected_log
 ):
     """Anyone with the AppSync key can publish on the channel; one bad message must not end
     `stlv dev`."""
-
-    class FakeWs:
-        def __init__(self, messages):
-            self._messages = iter(messages)
-
-        def __aiter__(self):
-            return self
-
-        async def __anext__(self):
-            try:
-                return next(self._messages)
-            except StopIteration:
-                raise StopAsyncIteration from None
 
     config = AppSyncResource(api_id="id", http_endpoint="h", realtime_endpoint="r", api_key="k")
     data_message = json.dumps({"type": "data", "event": "{}"})
@@ -462,3 +466,21 @@ def test_main_keeps_listening_after_a_message_the_handler_cannot_process(
 
     assert handle.await_count == 2
     assert expected_log in capsys.readouterr().out
+
+
+def test_main_keeps_listening_after_an_appsync_error_the_terminal_cannot_write(monkeypatch):
+    terminal = io.TextIOWrapper(io.BytesIO(), encoding="ascii")
+    monkeypatch.setattr(sys, "stdout", terminal)
+    config = AppSyncResource(api_id="id", http_endpoint="h", realtime_endpoint="r", api_key="k")
+    errors = [json.dumps({"type": "publish_error", "errors": [e]}) for e in ("é", "second")]
+    monkeypatch.setattr(listener, "discover_or_create_appsync", lambda *_: config)
+    monkeypatch.setattr(listener, "connect_to_appsync", AsyncMock(return_value=FakeWs(errors)))
+    monkeypatch.setattr(listener, "subscribe_to_channel", AsyncMock())
+
+    _run(listener.main("us-east-1", "default", "app", "dev"))
+
+    terminal.seek(0)
+    assert terminal.read().splitlines()[-2:] == [
+        "AppSync publish_error: ['\\xe9']",
+        "AppSync publish_error: ['second']",
+    ]

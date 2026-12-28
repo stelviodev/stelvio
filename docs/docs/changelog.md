@@ -15,6 +15,7 @@
 - **A handler that fails in `stlv dev` now fails its Lambda.** Queues, streams and `Cron` retry it, and a `RestApi` authorizer's `raise Exception("Unauthorized")` is a 401. Before, AWS saw a success and dropped the message. While `stlv dev` is off, a queue keeps its messages until they expire or move to the dead-letter queue. → [Errors and retries](concepts/dev-mode.md#errors-and-retries)
 - **`stlv dev` answers for handlers that return `None` or a list.** Before, the call hung until the timeout.
 - **`stlv dev` keeps running when many events arrive at once.** Before, it stopped.
+- **A call in `stlv dev` no longer fails when its Lambda lost the AppSync connection since the last call.** The Lambda connects again before it sends the request.
 - **Router rejects route paths it routed wrong.** `/api/`, `api` or a `?` deployed but routed wrong. Use `/api`, `/api/*` or `/*`. A route that an earlier route always catches (`/api` next to `/api*`) is rejected too. A `*` mid-path (`/images/*.jpg`) now works for a Bucket too.
 - **Adding a Router route no longer touches the other routes' resources.** Before, a new `/static/*` could leave a bucket route at 403. Existing stacks: deploy once with routes unchanged first. If a route must change in that deploy, see [Upgrading](components/aws/cloudfront-router.md#upgrading-an-existing-router).
 

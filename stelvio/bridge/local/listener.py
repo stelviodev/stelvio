@@ -6,6 +6,7 @@ import json
 import math
 import signal
 import socket
+import sys
 import threading
 import time
 import traceback
@@ -106,6 +107,18 @@ def _error_text(error: BaseException) -> str:
         return "<exception str() failed>"  # what `traceback` prints for it
 
 
+def _writable(text: str, encoding: str = "utf-8") -> str:
+    """The text with an escape, such as `\\ud83d`, for each character the encoding lacks."""
+    return text.encode(encoding, "backslashreplace").decode(encoding)
+
+
+def _shown(text: str) -> str:
+    """Text from outside, for a Rich print: no markup, and nothing the terminal can't write. The
+    print would raise on that and hide the error it is part of."""
+    # A handler may have replaced stdout with an object that has no encoding
+    return escape(_writable(text, getattr(sys.stdout, "encoding", None) or "utf-8"))
+
+
 async def publish(  # noqa: PLR0913
     result: BridgeInvocationResult,
     ws: websockets.WebSocketClientProtocol,
@@ -129,11 +142,17 @@ async def publish(  # noqa: PLR0913
         response = {
             "requestId": request_id,
             "success": False,
-            "error": _error_text(result.error_result),
+            # AppSync drops an event with half an emoji, and the stub would wait for it in vain
+            "error": _writable(_error_text(result.error_result)),
             "errorType": type(result.error_result).__name__,
-            "stackTrace": traceback.format_exception(
-                type(result.error_result), result.error_result, result.error_result.__traceback__
-            ),
+            "stackTrace": [
+                _writable(line)
+                for line in traceback.format_exception(
+                    type(result.error_result),
+                    result.error_result,
+                    result.error_result.__traceback__,
+                )
+            ],
         }
     response_channel = f"/stelvio/{channel_segment(app_name)}/{channel_segment(stage)}/out"
 
@@ -149,8 +168,8 @@ def log_invocation(result: BridgeInvocationResult) -> None:
     console = Console()
 
     # Escaped after the padding: the escape's own characters don't show
-    method = escape(f"{result.request_method:7s}")
-    path = escape(f"{result.request_path:48s}")
+    method = _shown(f"{result.request_method:7s}")
+    path = _shown(f"{result.request_path:48s}")
     duration_ms = result.process_time_local
     status_code = result.status_code
 
@@ -165,16 +184,16 @@ def log_invocation(result: BridgeInvocationResult) -> None:
             highlight=False,
         )
 
-        console.print(f"[red]{escape(_error_text(result.error_result))}[/red]")
+        console.print(f"[red]{_shown(_error_text(result.error_result))}[/red]")
         tb_lines = traceback.format_exception(
             type(result.error_result), result.error_result, result.error_result.__traceback__
         )
         for line in tb_lines:
-            console.print(f"[red]{escape(line.rstrip())}[/red]")
+            console.print(f"[red]{_shown(line.rstrip())}[/red]")
 
     if result.error_result is None:
         if status_code == NOT_A_TEAPOT:
-            status_code = "❌🫖"
+            status_code = _shown("❌🫖")
         elif status_code == -1:
             status_code = "[bold green]OK[/bold green] "
         else:
@@ -188,10 +207,11 @@ def log_invocation(result: BridgeInvocationResult) -> None:
                     status_color = "red"
                 case _:
                     status_color = "white"
-            status_code = f"[bold {status_color}]{escape(status_code)}[/bold {status_color}]"
+            status_code = f"[bold {status_color}]{_shown(status_code)}[/bold {status_color}]"
+        handler_name = _shown(f"{result.handler_name:48s}")
         console.print(
             f"{timestamp} [bold]{method}[/bold] [bold blue]{path}[/bold blue] "
-            f"[bold blue]{result.handler_name:48s}[/bold blue]"
+            f"[bold blue]{handler_name}[/bold blue]"
             f"{status_code:3s} {duration_ms:7.2f}ms",
             highlight=False,
         )
@@ -216,7 +236,7 @@ async def _handle_data_message(
     late_by = time.time() - event_data.get("waitsUntil", math.inf)
     if late_by > 0:
         Console().print(
-            f"[yellow]Skipped a request for {escape(str(event_data.get('functionName')))}: "
+            f"[yellow]Skipped a request for {_shown(str(event_data.get('functionName')))}: "
             f"AWS stopped waiting for it {late_by:.1f} s ago. If this happens to every request, "
             "check that this computer's clock is right.[/yellow]",
             highlight=False,
@@ -265,7 +285,7 @@ async def main(region: str, profile: str, app_name: str, env: str) -> None:
             # Publish error - surface so silent failures don't masquerade as timeouts
             case "publish_error":
                 errors = data.get("errors", [])
-                console.print(f"[bold red]AppSync publish_error:[/bold red] {escape(str(errors))}")
+                console.print(f"[bold red]AppSync publish_error:[/bold red] {_shown(str(errors))}")
                 continue
             # Data message (Lambda invocation)
             case "data":
@@ -276,7 +296,7 @@ async def main(region: str, profile: str, app_name: str, env: str) -> None:
                 except Exception:
                     console.print(
                         "[bold red]Error handling a request:[/bold red]\n"
-                        f"[red]{escape(traceback.format_exc())}[/red]"
+                        f"[red]{_shown(traceback.format_exc())}[/red]"
                     )
             case _:
                 pass

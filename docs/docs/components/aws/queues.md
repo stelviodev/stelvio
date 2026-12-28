@@ -34,7 +34,7 @@ from stelvio.aws.queue import Queue, QueueConfig
 orders_queue = Queue(
     "orders",
     delay=5,                  # Delay delivery by 5 seconds
-    visibility_timeout=60,    # Message hidden for 60 seconds after read
+    visibility_timeout=120,   # Message hidden for 120 seconds after read
 )
 
 # Or using QueueConfig
@@ -42,7 +42,7 @@ orders_queue = Queue(
     "orders",
     config=QueueConfig(
         delay=5,
-        visibility_timeout=60,
+        visibility_timeout=120,
     )
 )
 ```
@@ -53,7 +53,7 @@ orders_queue = Queue(
 |----------------------|----------|-----------------------------------------------------------|
 | `fifo`               | `False`  | Enable FIFO (First-In-First-Out) queue ordering           |
 | `delay`              | `0`      | Default delay (in seconds) before messages become visible |
-| `visibility_timeout` | `30`     | Time (in seconds) a message is hidden after being read    |
+| `visibility_timeout` | `60`     | Time (in seconds) a message is hidden after being read    |
 | `retention`          | `345600` | Message retention period in seconds (default: 4 days)     |
 | `dlq`                | `None`   | Dead-letter queue configuration                           |
 
