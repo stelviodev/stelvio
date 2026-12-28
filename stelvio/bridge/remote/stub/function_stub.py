@@ -364,6 +364,8 @@ async def async_handler(event: object, context: object) -> object:
 
     if response.get("success"):
         return json.loads(response["result"])
+    # For CloudWatch: the error raised below carries this file's frames, not the handler's
+    print("".join(response.get("stackTrace", [])), end="")  # noqa: T201
     # Step Functions matches the class name, a REST API authorizer's 401 the exact message
     error_class = type(str(response.get("errorType")), (Exception,), {})
     raise InvocationError(

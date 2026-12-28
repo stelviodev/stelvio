@@ -413,7 +413,7 @@ def failed_answer(sent):
         "success": False,
         "error": "Unauthorized",
         "errorType": "AuthError",
-        "stackTrace": ["line 1", "line 2"],
+        "stackTrace": ["line 1\n", "line 2\n"],
     }
     return json.dumps({"type": "data", "event": json.dumps(event)})
 
@@ -443,7 +443,7 @@ def test_failed_handler_answers_an_http_request_with_500(reset_global_state, mon
     assert json.loads(result["body"]) == {
         "error": "Unauthorized",
         "errorType": "AuthError",
-        "stackTrace": ["line 1", "line 2"],
+        "stackTrace": ["line 1\n", "line 2\n"],
     }
 
 
@@ -494,6 +494,18 @@ def test_failed_handler_fails_the_lambda_for_every_other_caller(
         stub.handler(event, make_lambda_context())
 
     assert type(error.value).__name__ == "AuthError"
+
+
+def test_handlers_traceback_is_in_the_lambdas_log(reset_global_state, monkeypatch, capsys):
+    """The error AWS gets has only the class name and message."""
+    stub = reset_global_state
+    ws = Socket([ACK, SUBSCRIBED, failed_answer])
+    monkeypatch.setattr(stub.websockets, "connect", AsyncMock(return_value=ws))
+
+    with pytest.raises(Exception, match=r"^Unauthorized$"):
+        stub.handler({"Records": []}, make_lambda_context())
+
+    assert capsys.readouterr().out == "line 1\nline 2\n"
 
 
 def test_retried_event_does_not_take_an_earlier_attempts_answer(reset_global_state, monkeypatch):
