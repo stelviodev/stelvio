@@ -14,7 +14,7 @@ class Console(rich.console.Console):
 
     def on_broken_pipe(self) -> None:
         self.quiet = True
-        # The stream still holds the text it could not write, and would fail again at exit.
+        # Others write to this stream too, past this console, and would fail on it.
         devnull = os.open(os.devnull, os.O_WRONLY)
         os.dup2(devnull, self.file.fileno())
         os.close(devnull)
