@@ -560,58 +560,115 @@ class BrokenSocket(Socket):
         raise ConnectionError("connection lost")
 
 
-@pytest.mark.parametrize(
-    ("connect", "error", "hint"),
+APPSYNC_FAILURES = pytest.mark.parametrize(
+    ("connect", "error"),
     [
-        pytest.param(refuse_connection, "Failed to connect to AppSync: refused", "", id="connect"),
+        pytest.param(refuse_connection, "Failed to connect to AppSync: refused", id="connect"),
         pytest.param(
             lambda: Socket([ACK, '{"type":"subscribe_error","errors":["denied"]}']),
             "Failed to subscribe: AppSync subscribe to '/stelvio/test-app/dev/out' failed: "
             "['denied']",
-            "",
             id="subscribe",
         ),
         pytest.param(
             lambda: BrokenSocket([ACK, SUBSCRIBED], on_publish=True),
             "Failed to publish to AppSync: connection lost",
-            "",
             id="publish",
         ),
         pytest.param(
             lambda: BrokenSocket([ACK, SUBSCRIBED]),
             "Error waiting for response: connection lost",
-            "",
             id="wait",
-        ),
-        pytest.param(
-            lambda: Socket([ACK, SUBSCRIBED]),
-            "Local dev server did not respond within 0.1 s",
-            "Is 'stlv dev' running?",
-            id="no_answer",
         ),
     ],
 )
-def test_dev_mode_failure_reaches_every_caller(
-    reset_global_state, monkeypatch, connect, error, hint
+
+
+@APPSYNC_FAILURES
+def test_appsync_failure_answers_an_http_request_with_500(
+    reset_global_state, monkeypatch, connect, error
 ):
-    """With `stlv dev` off or AppSync unreachable, a queue message must stay in the queue."""
     stub = reset_global_state
-    context = make_lambda_context()
-    context.get_remaining_time_in_millis = lambda: 600
     monkeypatch.setattr(
-        stub.websockets, "connect", AsyncMock(side_effect=lambda *_args, **_kwargs: connect())
+        stub.websockets, "connect", AsyncMock(side_effect=lambda *_, **__: connect())
     )
 
-    response = stub.handler(HTTP_GET, context)
-    body = json.loads(response["body"])
-    assert (response["statusCode"], body["error"]) == (500, error)
-    assert hint in body.get("hint", "")
+    response = stub.handler(HTTP_GET, make_lambda_context())
 
-    stub._drop_connection()
-    with pytest.raises(stub.StlvDevError) as raised:
+    assert (response["statusCode"], json.loads(response["body"])["error"]) == (500, error)
+
+
+@APPSYNC_FAILURES
+def test_appsync_failure_fails_the_lambda_for_a_queue(
+    reset_global_state, monkeypatch, connect, error
+):
+    """A message must stay in the queue when AppSync can't be reached."""
+    stub = reset_global_state
+    monkeypatch.setattr(
+        stub.websockets, "connect", AsyncMock(side_effect=lambda *_, **__: connect())
+    )
+
+    with pytest.raises(Exception) as raised:  # noqa: PT011  # the whole text is checked below
+        stub.handler({"Records": [{"eventSource": "aws:sqs"}]}, make_lambda_context())
+
+    # The class name is what a Step Functions Catch matches
+    assert (type(raised.value).__name__, str(raised.value)) == ("StlvDevError", error)
+
+
+def test_failed_publish_shows_an_http_client_the_request(reset_global_state, monkeypatch):
+    stub = reset_global_state
+    ws = BrokenSocket([ACK, SUBSCRIBED], on_publish=True)
+    monkeypatch.setattr(stub.websockets, "connect", AsyncMock(return_value=ws))
+
+    body = json.loads(stub.handler(HTTP_GET, make_lambda_context())["body"])
+
+    assert body["request_channel"] == "/stelvio/test-app/dev/in"
+    assert body["request_message"]["event"] == HTTP_GET
+
+
+def test_no_answer_tells_an_http_client_what_to_check(reset_global_state, monkeypatch):
+    stub = reset_global_state
+    monkeypatch.setattr(
+        stub.websockets, "connect", AsyncMock(return_value=Socket([ACK, SUBSCRIBED]))
+    )
+    context = make_lambda_context()
+    context.get_remaining_time_in_millis = lambda: 600
+
+    response = stub.handler(HTTP_GET, context)
+
+    assert response["statusCode"] == 500
+    body = json.loads(response["body"])
+    assert body["error"] == "Local dev server did not respond within 0.1 s"
+    assert body["hint"] == (
+        "Is 'stlv dev' running? If it is, the handler took longer than the Function's timeout "
+        "or the 25 s dev cap."
+    )
+    assert body["env"] == {
+        "APP_NAME": "test_app",
+        "STAGE": "dev",
+        "FUNCTION_NAME": "test_function",
+        "ENDPOINT_ID": "test_endpoint_id",
+    }
+
+
+def test_no_answer_fails_the_lambda_for_a_queue(reset_global_state, monkeypatch):
+    """With `stlv dev` off a message must stay in the queue."""
+    stub = reset_global_state
+    monkeypatch.setattr(
+        stub.websockets, "connect", AsyncMock(return_value=Socket([ACK, SUBSCRIBED]))
+    )
+    context = make_lambda_context()
+    context.get_remaining_time_in_millis = lambda: 600
+
+    with pytest.raises(Exception) as raised:  # noqa: PT011  # the whole text is checked below
         stub.handler({"Records": [{"eventSource": "aws:sqs"}]}, context)
-    assert str(raised.value).startswith(error)
-    assert hint in str(raised.value)
+
+    # No 25 s cap here: only HTTP has one
+    assert (type(raised.value).__name__, str(raised.value)) == (
+        "StlvDevError",
+        "Local dev server did not respond within 0.1 s. Is 'stlv dev' running? If it is, the "
+        "handler took longer than the Function's timeout.",
+    )
 
 
 @patch("stelvio.bridge.remote.stub.function_stub.async_handler", new_callable=AsyncMock)

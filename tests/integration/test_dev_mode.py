@@ -131,8 +131,8 @@ def test_function_url_dev_mode(stelvio_env, project_dir):
 
 
 def test_dev_mode_failure_reaches_http_and_direct_callers(stelvio_env, project_dir):
-    """An HTTP client gets a 500 with the details, any other caller a failed Lambda, both with
-    `stlv dev` off and when the handler raises."""
+    """With `stlv dev` off an HTTP client gets a 500. When the handler raises, an HTTP client
+    gets a 500 with the details and a direct caller a failed Lambda."""
 
     def infra():
         export_function(Function("dev-fail", handler="handlers/dev_fail.main", url="public"))
@@ -199,7 +199,6 @@ def test_dev_mode_queue_keeps_a_message_until_a_handler_succeeds(stelvio_env, pr
     send_sqs_message(queue_url, {"task": "resize-7"})
     # Long enough for a stub with no `stlv dev` behind it to take the message and give up
     time.sleep(_JOB_VISIBILITY + 2 * _JOB_TIMEOUT)
-    assert not log.exists()
 
     def deliveries() -> list[dict]:
         lines = log.read_text().splitlines() if log.exists() else []
@@ -211,7 +210,9 @@ def test_dev_mode_queue_keeps_a_message_until_a_handler_succeeds(stelvio_env, pr
         time.sleep(_JOB_VISIBILITY + _JOB_TIMEOUT)
 
     # The queue's own message counts are no use here: SQS reports 0 for a message in transit
-    failed, succeeded = deliveries()
-    assert failed["task"] == succeeded["task"] == "resize-7"
+    received = deliveries()
+    # A third one means AWS did not take the handler's None as a success
+    assert [delivery["task"] for delivery in received] == ["resize-7", "resize-7"]
+    failed, succeeded = received
     assert failed["receive_count"] >= 2  # the stub failed at least once on its own
     assert succeeded["receive_count"] == failed["receive_count"] + 1

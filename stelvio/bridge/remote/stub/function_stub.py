@@ -218,7 +218,7 @@ class StlvDevError(Exception):
     """Dev mode itself failed: `stlv dev` isn't running, or AppSync can't be reached."""
 
 
-class InvocationError(Exception):
+class _InvocationError(Exception):
     """An invocation with no result: `error` for a caller that sees Lambda errors, `details`
     for one that gets an HTTP response."""
 
@@ -228,11 +228,11 @@ class InvocationError(Exception):
         self.details = details
 
 
-def _dev_failure(error: str, hint: str | None = None, **details: object) -> InvocationError:
+def _dev_failure(error: str, hint: str | None = None, **details: object) -> _InvocationError:
     if hint is None:
-        return InvocationError(StlvDevError(error), {"error": error, **details})
+        return _InvocationError(StlvDevError(error), {"error": error, **details})
     message = f"{error}. {hint}"
-    return InvocationError(StlvDevError(message), {"error": error, "hint": hint, **details})
+    return _InvocationError(StlvDevError(message), {"error": error, "hint": hint, **details})
 
 
 def _is_http_request(event: object) -> bool:
@@ -252,17 +252,17 @@ def handler(event: object, context: object) -> object:
     loop = get_or_create_loop()
     try:
         return loop.run_until_complete(async_handler(event, context))
-    except InvocationError as failed:
+    except _InvocationError as failed:
         # An HTTP client sees only what we return: a raise would hide the details behind the
-        # API's own 5xx. Every other caller needs the Lambda to fail, or it takes the message
-        # as processed: SQS deletes it, and no retry, DLQ or Step Functions Catch starts.
+        # API's own 5xx. For every other caller the Lambda must fail, or AWS takes the event as
+        # processed: a queue message is deleted, and no retry, DLQ or Step Functions Catch starts.
         if _is_http_request(event):
             return {"statusCode": 500, "body": json.dumps(failed.details)}
         raise failed.error from failed.__cause__
 
 
 async def async_handler(event: object, context: object) -> object:
-    """Run the invocation on the local dev server. Raises InvocationError when it failed."""
+    """Run the invocation on the local dev server. Raises _InvocationError when it failed."""
 
     # Track timing
     t_start = time.time()
@@ -373,7 +373,7 @@ async def async_handler(event: object, context: object) -> object:
     print("".join(response.get("stackTrace", [])), end="")  # noqa: T201
     # Step Functions matches the class name, a REST API authorizer's 401 the exact message
     error_class = type(str(response.get("errorType")), (Exception,), {})
-    raise InvocationError(
+    raise _InvocationError(
         error_class(response.get("error")),
         {
             "error": response.get("error"),
