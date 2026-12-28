@@ -29,7 +29,7 @@ HANDLER_FILES = {
     # A timeout of the handler's own. Its handler is not set, and an alarm without one ends
     # the process.
     "own_alarm": (
-        "import signal, subprocess, sys, time\n"
+        "import os, signal, subprocess, sys, time\n"
         "from __main__ import blocked_handler\n"
         "signal.signal(signal.SIGALRM, lambda *_: None)\n"
         "def main(event, context):\n"
@@ -37,7 +37,9 @@ HANDLER_FILES = {
         "    time.sleep(0.2)\n"
         # A program the handler starts must not inherit an ignored alarm
         "    check = 'import signal; assert not signal.getsignal(signal.SIGALRM)'\n"
-        "    subprocess.run([sys.executable, '-c', check], check=True)\n"
+        "    if subprocess.run([sys.executable, '-c', check]).returncode:\n"
+        "        print('A program the handler started ignores SIGALRM', flush=True)\n"
+        "        os._exit(1)\n"
         "    blocked_handler(event, context)\n"
     ),
     # Such as a class that sends prints to a log service, one line at a time

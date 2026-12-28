@@ -146,6 +146,23 @@ def invoke(dev):
     return invoke
 
 
+@fixture
+def install_package(tmp_path_factory, monkeypatch):
+    """Put a package outside the project, where `stlv dev` loads it once and keeps it."""
+    packages = tmp_path_factory.mktemp("site-packages")
+    monkeypatch.syspath_prepend(packages)
+    installed = []
+
+    def install(name, source):
+        (packages / f"{name}.py").write_text(source)
+        installed.append(name)
+
+    yield install
+
+    for name in installed:
+        sys.modules.pop(name, None)
+
+
 @mark.parametrize(
     ("returned", "expected"),
     [
@@ -652,15 +669,11 @@ def test_handler_file_can_set_a_signal_handler_on_its_loop(invoke):
     assert invoke(source, {"order": 1}) == {"order": 1}
 
 
-def test_package_first_imported_by_a_handler_file_can_set_signals_later(
-    invoke, tmp_path_factory, monkeypatch
-):
+def test_package_first_imported_by_a_handler_file_can_set_signals_later(invoke, install_package):
     """`stlv dev` keeps an installed package for its life, and may use it itself."""
-    packages = tmp_path_factory.mktemp("site-packages")
-    (packages / "graceful.py").write_text("from signal import signal\n")
-    monkeypatch.syspath_prepend(packages)
+    install_package("graceful", "from signal import signal\n")
     invoke("import graceful\ndef main(event, context):\n    return None\n", {})
-    package = sys.modules.pop("graceful")
+    package = sys.modules["graceful"]
     before = signal.getsignal(signal.SIGTERM)
 
     try:
@@ -670,24 +683,18 @@ def test_package_first_imported_by_a_handler_file_can_set_signals_later(
         signal.signal(signal.SIGTERM, before)
 
 
-def test_package_sets_signals_for_the_handler_file_in_every_call(
-    dev, tmp_path_factory, monkeypatch
-):
+def test_package_sets_signals_for_the_handler_file_in_every_call(dev, install_package):
     """`stlv dev` loads the package once and the handler file for each call."""
-    packages = tmp_path_factory.mktemp("site-packages")
-    (packages / "shutdown_hooks.py").write_text(
-        "from signal import SIGTERM, signal\ndef install():\n    signal(SIGTERM, print)\n"
+    install_package(
+        "shutdown_hooks",
+        "from signal import SIGTERM, signal\ndef install():\n    signal(SIGTERM, print)\n",
     )
-    monkeypatch.syspath_prepend(packages)
     dev.deploy(
         "import shutdown_hooks\nshutdown_hooks.install()\n"
         "def main(event, context):\n    return event\n"
     )
 
-    try:
-        assert [dev.call(n) for n in (1, 2, 3)] == [1, 2, 3]
-    finally:
-        sys.modules.pop("shutdown_hooks", None)
+    assert [dev.call(n) for n in (1, 2, 3)] == [1, 2, 3]
 
 
 def test_decimal_precision_of_one_function_does_not_reach_another(dev):
@@ -704,44 +711,32 @@ def test_decimal_precision_of_one_function_does_not_reach_another(dev):
     assert dev.call({}) == "3703.68"
 
 
-def test_decimal_precision_an_installed_package_sets_holds_for_every_call(
-    dev, tmp_path_factory, monkeypatch
-):
+def test_decimal_precision_an_installed_package_sets_holds_for_every_call(dev, install_package):
     """`stlv dev` loads the package once, so only the first call runs what it does on import."""
-    packages = tmp_path_factory.mktemp("site-packages")
-    (packages / "money.py").write_text("from decimal import getcontext\ngetcontext().prec = 4\n")
-    monkeypatch.syspath_prepend(packages)
+    install_package("money", "from decimal import getcontext\ngetcontext().prec = 4\n")
     dev.deploy(
         "import money\nfrom decimal import Decimal\n"
         "def main(event, context):\n    return str(Decimal('1234.56') * 3)\n"
     )
 
-    try:
-        assert [dev.call({}) for _ in range(3)] == ["3704"] * 3
-    finally:
-        sys.modules.pop("money", None)
+    assert [dev.call({}) for _ in range(3)] == ["3704"] * 3
 
 
-def test_package_keeps_a_connection_of_the_thread_that_opened_it(
-    dev, tmp_path_factory, monkeypatch
-):
-    packages = tmp_path_factory.mktemp("site-packages")
-    (packages / "db_cache.py").write_text("import sqlite3\ndb = sqlite3.connect(':memory:')\n")
-    monkeypatch.syspath_prepend(packages)
+def test_package_keeps_a_connection_of_the_thread_that_opened_it(dev, install_package):
+    install_package("db_cache", "import sqlite3\ndb = sqlite3.connect(':memory:')\n")
     dev.deploy(
         "import db_cache\n"
         "def main(event, context):\n"
         "    return db_cache.db.execute('select 7').fetchone()[0]\n"
     )
 
-    try:
-        assert dev.call({}) == 7
-        # A private name: calls alone meet a busy worker, and start a second one, about once in 200
-        for _ in range(2):
-            _DEV_HANDLER_EXECUTOR.submit(time.sleep, 0.2)
-        assert dev.call({}) == 7
-    finally:
-        sys.modules.pop("db_cache", None)
+    assert dev.call({}) == 7
+    # A private name: calls alone meet a busy worker, and start a second one, about once in 200.
+    # The first worker gets the longer sleep, so a second one takes the call.
+    for seconds in (0.3, 0.1):
+        time.sleep(0.05)
+        _DEV_HANDLER_EXECUTOR.submit(time.sleep, seconds)
+    assert dev.call({}) == 7
 
 
 def test_handler_that_leaves_its_loop_running_in_a_thread_gets_its_answer(invoke):
@@ -810,34 +805,6 @@ def test_link_that_exits_or_cancels_fails_the_lambda(dev, raised_by, error):
     assert type(raised.value).__name__ == type(error).__name__
     vault.online = True
     assert dev.call({"order": 2}) == {"order": 2}
-
-
-def test_link_whose_output_fails_at_call_time_does_not_block_later_calls(dev):
-    class Vault:
-        online = True
-
-        def read(self, url):
-            if not self.online:
-                raise ConnectionError("vault is offline")
-            return url
-
-        def link(self):
-            url = pulumi.Output.from_input("https://vault").apply(self.read)
-            return Link("vault", properties={"url": url}, permissions=[])
-
-    vault = Vault()
-    dev.deploy(
-        "import os\ndef main(event, context):\n    return os.environ['STLV_VAULT_URL']\n",
-        links=[vault],
-    )
-    vault.online = False
-
-    with raises(Exception, match=r"^vault is offline$") as error:
-        dev.call({"order": 1})
-
-    assert type(error.value).__name__ == "ConnectionError"
-    vault.online = True
-    assert dev.call({"order": 2}) == "https://vault"
 
 
 @mark.parametrize("error", [ConnectionError("no vault"), SystemExit("no vault")], ids=repr)
