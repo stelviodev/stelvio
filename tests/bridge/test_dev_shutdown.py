@@ -62,11 +62,11 @@ def test_cli_interrupt_exits_with_blocked_handler(interrupt_phase, tmp_path):
                     output += chunk
 
             shutdown_deadline = time.monotonic() + (5 if interrupt_phase == "worker" else 1)
-            if interrupt_phase != "worker":
-                child.send_signal(signal.SIGINT)
             if interrupt_phase == "worker":
                 child.stdin.write(b"\n")
                 child.stdin.flush()
+            else:
+                child.send_signal(signal.SIGINT)
             stdout, stderr = child.communicate(
                 timeout=max(0, shutdown_deadline - time.monotonic())
             )

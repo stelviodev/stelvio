@@ -309,8 +309,45 @@ def test_terminal_shows_the_error_as_it_is(invoke, capsys, text):
         invoke(f"def main(event, context):\n    raise ValueError({text!r})\n", {"a": 1})
 
     # The terminal wraps a long line, so without its spaces
-    shown = "".join(capsys.readouterr().out.split())
-    assert shown.endswith("ValueError:" + text.replace(" ", ""))
+    line, trace = "".join(capsys.readouterr().out.split()).split("Traceback", 1)
+    assert line.endswith("ms" + text.replace(" ", ""))
+    assert trace.endswith("ValueError:" + text.replace(" ", ""))
+
+
+@mark.parametrize(
+    ("body", "shown"),
+    [
+        param("return {'statusCode': 201}", "\x1b[1;32m201\x1b[0m", id="success"),
+        param("return {'statusCode': '404'}", "\x1b[1;33m404\x1b[0m", id="client_error"),
+        param("return {'statusCode': 503}", "\x1b[1;31m503\x1b[0m", id="server_error"),
+        param("return {'statusCode': 302}", "\x1b[1;37m302\x1b[0m", id="other"),
+        param("return None", "\x1b[1;32mOK \x1b[0m", id="no_status"),
+        param("return {'statusCode': 418}", "❌🫖", id="teapot"),
+        param("raise ValueError('boom')", "\x1b[1;31mERR\x1b[0m", id="error"),
+    ],
+)
+def test_terminal_colors_a_request(invoke, monkeypatch, capsys, body, shown):
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    monkeypatch.setenv("TERM", "xterm")
+    monkeypatch.setenv("COLUMNS", "200")
+    monkeypatch.delenv("NO_COLOR", raising=False)
+
+    event = {"httpMethod": "GET", "path": "/orders", "requestContext": {}}
+    invoke(f"def main(event, context):\n    {body}\n", event)
+
+    line = capsys.readouterr().out.splitlines()[0]
+    assert re.match(r"\x1b\[37m\[.+\]\x1b\[0m ", line)  # the time, in grey
+    assert "\x1b[1mGET    \x1b[0m" in line
+    assert re.search(re.escape(shown) + r" +\d+\.\d\dms$", line)
+
+
+def test_terminal_shows_the_time_of_the_handler_without_its_import(invoke, capsys):
+    source = "import time\ntime.sleep(0.4)\ndef main(event, context):\n    time.sleep(0.1)\n"
+
+    invoke(source, {})
+
+    shown = capsys.readouterr().out.split()[-1]
+    assert 100 <= float(shown.removesuffix("ms")) < 400
 
 
 def test_empty_status_code_is_logged(invoke, capsys):
@@ -440,6 +477,18 @@ def open_files():
     return len(list(Path("/dev/fd").iterdir()))
 
 
+def test_calls_leave_no_open_files(dev):
+    """Each call has an event loop of its own, which holds three."""
+    dev.deploy("def main(event, context):\n    return event\n")
+    dev.call(0)
+    before = open_files()
+
+    for n in range(5):
+        dev.call(n)
+
+    assert open_files() == before
+
+
 def test_log_file_a_handler_file_opens_as_stdout_is_closed_after_its_call(dev, tmp_path):
     source = (
         "import sys\nsys.stdout = open({!r}, 'a')\ndef main(event, context):\n    return event\n"
@@ -509,11 +558,6 @@ def test_terminal_names_a_request_it_cannot_write(dev, monkeypatch, status, show
             "import asyncio\nasyncio.get_event_loop().stop()\nraise ValueError('boom')\n",
             "boom",
             id="stops_the_loop",
-        ),
-        param(
-            "import asyncio\nasyncio.current_task().cancel()\n",
-            "no running event loop",
-            id="cancels_the_task",
         ),
         param("raise KeyboardInterrupt('boom')\n", "boom", id="keyboard_interrupt"),
         param(

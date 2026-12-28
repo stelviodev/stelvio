@@ -173,7 +173,7 @@ def log_invocation(result: BridgeInvocationResult) -> None:
     loop_time = asyncio.get_running_loop().time()
     wall_clock = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     request = Text.assemble(
-        (f"[{wall_clock}: {loop_time:06.0f}]", "grey"),
+        (f"[{wall_clock}: {loop_time:06.0f}]", "grey50"),
         " ",
         _shown(f"{result.request_method:7s}", "bold"),
         " ",

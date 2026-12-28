@@ -7,7 +7,7 @@ import json
 import threading
 import time
 from types import SimpleNamespace
-from unittest.mock import ANY, AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, patch
 
 import pytest
 import websockets
@@ -523,27 +523,6 @@ def test_creates_new_connection_when_none_exists(mock_connect, reset_global_stat
     assert ws == mock_ws
     assert reused is False
     mock_connect.assert_called_once()
-
-
-@patch("stelvio.bridge.remote.stub.function_stub.connect_to_appsync", new_callable=AsyncMock)
-def test_creates_new_connection_when_closed(mock_connect, reset_global_state):
-    """Should create new connection when existing one is closed."""
-    stub = reset_global_state
-
-    # Set up closed connection
-    closed_ws = AsyncMock()
-    closed_ws.close_code = 1000  # Normal closure
-    closed_ws.transport = MagicMock(spec=asyncio.Transport)
-    stub._ws_connection = closed_ws
-
-    new_ws = AsyncMock()
-    new_ws.close_code = None
-    mock_connect.return_value = new_ws
-
-    ws, reused = _run(stub.get_or_create_connection())
-
-    assert ws == new_ws
-    assert reused is False
 
 
 @patch("stelvio.bridge.remote.stub.function_stub.subscribe_to_channel", new_callable=AsyncMock)

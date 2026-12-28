@@ -12,7 +12,6 @@ from stelvio.bridge.local import listener
 from stelvio.bridge.local.dtos import BridgeInvocationResult
 from stelvio.bridge.local.listener import (
     connect_to_appsync,
-    log_invocation,
     publish,
     publish_to_channel,
     subscribe_to_channel,
@@ -212,43 +211,6 @@ def test_publish_error(mock_format_exception, mock_json_loads, mock_publish_to_c
     mock_publish_to_channel.assert_called_once_with(
         mock_ws, "/stelvio/test-app/dev/out", expected_response, api_key
     )
-
-
-@pytest.mark.parametrize(
-    ("status_code", "shown"),
-    [
-        (201, "\x1b[1;32m201\x1b[0m"),
-        ("404", "\x1b[1;33m404\x1b[0m"),
-        (503, "\x1b[1;31m503\x1b[0m"),
-        (302, "\x1b[1;37m302\x1b[0m"),
-        (-1, "\x1b[1;32mOK \x1b[0m"),
-        (418, "❌🫖"),
-    ],
-    ids=["success", "client_error", "server_error", "other", "no_status", "teapot"],
-)
-def test_terminal_colors_the_status_of_a_request(monkeypatch, capsys, status_code, shown):
-    monkeypatch.setenv("FORCE_COLOR", "1")
-    monkeypatch.setenv("TERM", "xterm")
-    monkeypatch.setenv("COLUMNS", "200")
-    monkeypatch.delenv("NO_COLOR", raising=False)
-    result = BridgeInvocationResult(
-        success_result=None,
-        error_result=None,
-        request_path="/orders",
-        request_method="GET",
-        process_time_local=123.45,
-        status_code=status_code,
-        handler_name="functions/job.py:main",
-    )
-
-    async def log():
-        log_invocation(result)
-
-    _run(log())
-
-    line = capsys.readouterr().out
-    assert shown in line
-    assert line.endswith("  123.45ms\n")
 
 
 class ConcreteBridgeableComponent(BridgeableMixin):
