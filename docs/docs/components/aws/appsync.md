@@ -763,7 +763,7 @@ Behind the scenes, Stelvio creates:
 - DNS validation records for the certificate
 - An AppSync `DomainName` resource
 - A `DomainNameApiAssociation` linking the domain to the API
-- A CNAME record pointing the domain to the AppSync endpoint
+- A DNS record pointing the domain to the AppSync endpoint
 
 ## Properties
 

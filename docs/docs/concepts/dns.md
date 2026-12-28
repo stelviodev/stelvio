@@ -66,6 +66,12 @@ def run() -> None:
 
 See [REST API Custom Domains](../components/aws/rest-api.md#custom-domains) and [HTTP API Custom Domains](../components/aws/http-api.md#custom-domains) for more details.
 
+!!! note "Root domains"
+
+    `domain_name="example.com"` works the same way. DNS allows no CNAME at the root (apex) of a zone, so on Route 53 Stelvio creates an [alias A record](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resource-record-sets-choosing-alias-non-alias.html) there: Route 53's own record type, which points at the AWS endpoint and is allowed at the root. Subdomains get a CNAME. On Cloudflare the root gets a CNAME too, which Cloudflare [flattens](https://developers.cloudflare.com/dns/cname-flattening/).
+
+    The Route 53 alias answers over IPv4 only. If the root already has an A record, delete it before you deploy: Stelvio doesn't overwrite it.
+
 ## Per-component DNS override
 
 The `Email` component accepts a `dns` parameter directly. This is useful when your email sender domain lives on a different DNS provider than your app's main domain — for example, your app uses Cloudflare, but emails are sent from a domain whose DNS is in Route 53. SES needs DKIM/SPF records on the email's domain to verify the sender identity, so Email may need a different provider than the one in `StelvioAppConfig`.
