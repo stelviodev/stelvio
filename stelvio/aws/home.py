@@ -126,16 +126,23 @@ class AwsHome:
                     return None
                 raise
 
-    def write_param(
-        self, name: str, value: str, description: str = "", *, secure: bool = False
-    ) -> None:
-        self._ssm.put_parameter(
-            Name=name,
-            Value=value,
-            Type="SecureString" if secure else "String",
-            Description=description,
-            Overwrite=True,
-        )
+    def write_param(self, name: str, value: str) -> None:
+        self._ssm.put_parameter(Name=name, Value=value, Type="String", Overwrite=True)
+
+    def create_secret_param(self, name: str, value: str, description: str) -> bool:
+        try:
+            self._ssm.put_parameter(
+                Name=name,
+                Value=value,
+                Type="SecureString",
+                Description=description,
+                Overwrite=False,
+            )
+        except ClientError as e:
+            if e.response["Error"]["Code"] == "ParameterAlreadyExists":
+                return False
+            raise
+        return True
 
     def init_storage(self, name: str | None = None) -> str:
         """Initialize S3 bucket. If name is None, generate and create. Returns bucket name."""

@@ -11,9 +11,12 @@ class Home(Protocol):
 
     # Params (SSM in AWS, KV in Cloudflare, etc.)
     def read_param(self, name: str) -> str | None: ...
-    def write_param(
-        self, name: str, value: str, description: str = "", *, secure: bool = False
-    ) -> None: ...
+    def write_param(self, name: str, value: str) -> None: ...
+
+    def create_secret_param(self, name: str, value: str, description: str) -> bool:
+        """Write an encrypted param only if name does not exist yet, in one atomic step.
+        Returns False if it does."""
+        ...
 
     # Storage init (S3 bucket in AWS, directory locally, etc.)
     def init_storage(self, name: str | None = None) -> str:

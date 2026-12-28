@@ -119,10 +119,15 @@ class FakeHome:
     def read_param(self, name: str) -> str | None:
         return self.params.get(name)
 
-    def write_param(
-        self, name: str, value: str, description: str = "", *, secure: bool = False
-    ) -> None:
+    def write_param(self, name: str, value: str) -> None:
         self.params[name] = value
+
+    def create_secret_param(self, name: str, value: str, description: str) -> bool:
+        with self._operation("write", name):
+            if name in self.params:
+                return False
+            self.params[name] = value
+            return True
 
     def init_storage(self, name: str | None = None) -> str:
         self.storage = name or "created-bucket"

@@ -127,15 +127,15 @@ def _init_storage(home: Home) -> str:
 
 def _get_or_create_passphrase(home: Home, app: str, env: str) -> str:
     param_name = PASSPHRASE_PARAM.format(app=app, env=env)
-    passphrase = home.read_param(param_name)
-    if not passphrase:
-        passphrase = secrets.token_urlsafe(32)
-        home.write_param(
+    while not (passphrase := home.read_param(param_name)):
+        created = secrets.token_urlsafe(32)
+        if home.create_secret_param(
             param_name,
-            passphrase,
+            created,
             "DO NOT DELETE! YOU WILL NOT BE ABLE TO RECOVER STATE OF ENVIRONMENT!",
-            secure=True,
-        )
+        ):
+            return created
+        # Another run was faster: read its passphrase, the one its state is encrypted with.
     return passphrase
 
 

@@ -236,3 +236,42 @@ def test_create_file_raises_when_it_cannot_tell(home, tmp_path, answers):
     with stub, raises(ClientError, match=answers[-1]):
         home.create_file("lock.json", path)
     stub.assert_no_pending_responses()
+
+
+# --- create_secret_param: the passphrase, written only if none exists ---
+
+
+def _ssm_answers_put(home: AwsHome, code: str | None) -> Stubber:
+    request = {
+        "Name": "/stlv/passphrase/shop/dev",
+        "Value": "secret",
+        "Type": "SecureString",
+        "Description": "keep",
+        "Overwrite": False,
+    }
+    stub = Stubber(home._ssm)
+    if code:
+        stub.add_client_error("put_parameter", code, expected_params=request)
+    else:
+        stub.add_response("put_parameter", {"Version": 1}, request)
+    return stub
+
+
+@mark.parametrize(
+    ("answer", "created"),
+    [
+        param(None, True, id="no-parameter-yet"),
+        param("ParameterAlreadyExists", False, id="exists"),
+    ],
+)
+def test_create_secret_param_says_whether_it_wrote_the_parameter(home, answer, created):
+    with _ssm_answers_put(home, answer):
+        assert home.create_secret_param("/stlv/passphrase/shop/dev", "secret", "keep") is created
+
+
+def test_create_secret_param_raises_on_any_other_error(home):
+    with (
+        _ssm_answers_put(home, "AccessDeniedException"),
+        raises(ClientError, match="AccessDeniedException"),
+    ):
+        home.create_secret_param("/stlv/passphrase/shop/dev", "secret", "keep")

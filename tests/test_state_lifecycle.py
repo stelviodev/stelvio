@@ -23,6 +23,7 @@ from tests.state_fakes import FakeHome, FakePulumi, FakeStack, keys, resource_na
 
 STATE = "state/shop/dev.json"
 LOCK = "lock/shop/dev.json"
+PASSPHRASE = "/stlv/passphrase/shop/dev"  # noqa: S105  # the parameter name, not a secret
 
 DEPLOY = ("deploy", "dev", "--yes")
 DEV = ("dev", "dev", "--yes")
@@ -758,9 +759,18 @@ def test_bootstrap_names_the_storage(bootstrap, storage, stlv, home) -> None:
 
 def test_passphrase_is_made_once_and_reused(stlv, home, pulumi) -> None:
     stlv(*DEPLOY)
-    created = home.params["/stlv/passphrase/shop/dev"]
+    created = home.params[PASSPHRASE]
     stlv(*DEPLOY)
 
     assert len(created) >= 32
     assert pulumi.passphrases == [created, created]
-    assert home.params["/stlv/passphrase/shop/dev"] == created
+    assert home.params[PASSPHRASE] == created
+
+
+def test_run_that_loses_the_race_for_the_passphrase_uses_the_winners(stlv, home, pulumi) -> None:
+    home.just_before("write", PASSPHRASE, lambda: home.params.update({PASSPHRASE: "winner"}))
+
+    stlv(*DEPLOY)
+
+    assert home.params[PASSPHRASE] == "winner"
+    assert pulumi.passphrases == ["winner"]
