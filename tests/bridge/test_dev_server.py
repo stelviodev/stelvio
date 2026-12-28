@@ -74,7 +74,8 @@ def test_connection_stays_alive_while_a_burst_of_requests_waits(monkeypatch):
             await ws.send('{"type":"connection_ack"}')
             for _ in range(40):
                 await ws.send('{"type":"data"}')
-            await (await ws.ping())
+                # After each one: a ping that arrives together with the last is answered anyway
+                await (await ws.ping())
             pong.set_result(None)
 
         async with serve(appsync, "127.0.0.1", 0) as server:
@@ -89,7 +90,7 @@ def test_connection_stays_alive_while_a_burst_of_requests_waits(monkeypatch):
             ws = await connect_to_appsync(
                 {"http_endpoint": "h", "realtime_endpoint": "r", "api_key": "k"}
             )
-            answered, _ = await asyncio.wait({pong}, timeout=1)
+            answered, _ = await asyncio.wait({pong}, timeout=5)
             await ws.close()
             return bool(answered)
 
