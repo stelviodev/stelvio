@@ -6,7 +6,7 @@
 
 - No redeploy on every code change
 - See `print()` output immediately
-- Exceptions show up in your terminal (and in the Lambda response)
+- Exceptions show up in your terminal, and [reach AWS](#errors-and-retries) as they do deployed
 - Easy to attach a local debugger
 
 ## How it works
@@ -51,6 +51,25 @@ To stop the local server: `Ctrl+C`. A handler that is still running stops where 
 !!! warning
     `stlv dev` still deploys real AWS resources (so it needs AWS credentials and it can cost money). It will also create an AppSync API named `stelvio` in your account if it's not already present. The AppSync API is a purely usage-based cost model.
 
+## Errors and retries
+
+What AWS gets from a handler that raises depends on who called it:
+
+- **API routes and Function URLs:** the client gets a 500 with the error, its type and the traceback in the body.
+- **Everything else** (queues, streams, topics, buckets, `Cron`, authorizers, WebSocket routes, direct invokes): the Lambda fails with your exception's class name and message, as your deployed one would.
+
+So AWS retries in dev mode too. How often depends on the caller:
+
+| Caller | What AWS does with the failed event |
+|---|---|
+| Queue | Delivers the message again after the queue's `visibility_timeout`, until the handler succeeds, the message moves to the dead-letter queue or its retention ends |
+| DynamoDB stream | Repeats the batch and holds back later records of that shard, [for up to a day](https://docs.aws.amazon.com/lambda/latest/dg/services-dynamodb-errors.html) |
+| Topic, bucket notification, `Cron` | Runs the handler [two more times](https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-error-handling.html), after one and then two minutes |
+
+The same happens while `stlv dev` isn't running: the stub Lambda fails with `StlvDevError`. A queue message sent in that time waits, and your handler gets it once you start `stlv dev` again. Each of those tries runs the stub for the Function's whole `timeout`, and AWS bills it. To end that, run `stlv deploy`.
+
+!!! note
+    Dev mode tells an HTTP request by the shape of its event. If you pass a whole API event on as the payload of another function, a failure of that function comes back as a 500 result, not as a failed Lambda.
 
 ## Limitations
 
@@ -62,7 +81,7 @@ Since your workstation is likely equipped with more RAM than your Lambda functio
 
 ### Response Time
 
-A dev request waits for your handler up to the Function's `timeout`, capped at 25 s, because API Gateway cuts a request off at 29 s. A handler that takes longer gets "Local dev server did not respond within 25.0 s" (less for a shorter `timeout`), the same message you see when `stlv dev` isn't running.
+A dev request waits for your handler up to the Function's `timeout`. For API routes and Function URLs the wait is capped at 25 s, because API Gateway cuts a request off at 29 s. A handler that takes longer gets "Local dev server did not respond within 25.0 s" (less for a shorter `timeout`), the same message you see when `stlv dev` isn't running.
 
 ### Request/Response Size Limits
 
