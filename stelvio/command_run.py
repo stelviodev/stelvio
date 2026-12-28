@@ -228,9 +228,11 @@ def unlock(env: str, *, force: bool = False) -> Unlocked | None:
     state = _read_json(home, STATE_KEY.format(app=ctx.name, env=env)) or {}
 
     update_key = UPDATE_KEY.format(app=ctx.name, env=env, update_id=lock["update_id"])
-    if update := _read_json(home, update_key):
+    update = _read_json(home, update_key)
+    # A run that failed only at its unlock has completed its record.
+    if update and not update["time_completed"]:
         update["time_completed"] = datetime.now(UTC).isoformat()
-        update["errors"] = ["Force unlocked - operation did not complete"]
+        update["errors"] = ["Unlocked - operation did not complete"]
         with tempfile.TemporaryDirectory() as tmpdir:
             update_path = Path(tmpdir) / "update.json"
             update_path.write_text(json.dumps(update))

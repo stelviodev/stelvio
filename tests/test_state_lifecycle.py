@@ -696,7 +696,19 @@ def test_unlock_marks_the_interrupted_run_as_failed(stlv, home, pulumi) -> None:
     [key] = keys(home.files, "update/shop/dev/")
     record = json.loads(home.files[key])
     assert isinstance(record["time_completed"], str)
-    assert record["errors"] == ["Force unlocked - operation did not complete"]
+    assert record["errors"] == ["Unlocked - operation did not complete"]
+
+
+def test_unlock_leaves_the_record_of_a_run_that_only_failed_to_unlock(stlv, home) -> None:
+    home.fail("delete", LOCK, ConnectionError("network down"), once=True)
+    with raises(ConnectionError, match="network down"):
+        stlv(*DEPLOY)
+    [key] = keys(home.files, "update/shop/dev/")
+    completed = home.files[key]
+
+    assert stlv("unlock", "dev").exit_code == 0
+
+    assert home.files[key] == completed
 
 
 @mark.parametrize(
