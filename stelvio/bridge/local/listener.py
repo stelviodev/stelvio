@@ -211,7 +211,8 @@ async def _handle_data_message(
 
     # One handler runs at a time, so requests wait here. AWS sends a queue message or an async
     # event again when its stub gave up: running the old copy too would delay the live ones until
-    # they are too late as well. Absent when the stub was deployed by an older Stelvio.
+    # they are too late as well. Absent from the stubs of somebody's older Stelvio on the same env,
+    # whose requests no handler here takes.
     late_by = time.time() - event_data.get("waitsUntil", math.inf)
     if late_by > 0:
         Console().print(

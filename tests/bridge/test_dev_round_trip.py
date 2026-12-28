@@ -3,6 +3,7 @@ the user's handler file, joined by an in-memory AppSync. Asserts what AWS gets b
 
 import asyncio
 import json
+import re
 import time
 from collections import defaultdict
 from types import SimpleNamespace
@@ -74,6 +75,8 @@ def dev(reset_global_state, monkeypatch, project_cwd):
     config = AppSyncResource(api_id="id", http_endpoint="h", realtime_endpoint="r", api_key="k")
     monkeypatch.setattr(stub, "_event_loop", loop)
     monkeypatch.setattr(stub.websockets, "connect", appsync.connect)
+    # What the stub prints goes to CloudWatch: captured output is the terminal of `stlv dev` only
+    monkeypatch.setattr(stub, "print", lambda *_args, **_kwargs: None, raising=False)
     monkeypatch.setattr(listener, "discover_or_create_appsync", lambda *_: config)
     server = loop.create_task(listener.main("us-east-1", "default", stub.APP_NAME, stub.STAGE))
 
@@ -144,7 +147,10 @@ def invoke(dev):
         param("[Record()]", [{"id": 7, "state": "new"}], id="record_that_is_no_tuple"),
         param("float('inf')", float("inf"), id="infinity"),
         param("Decimal('-Infinity')", float("-inf"), id="decimal_infinity"),
+        param("Decimal('1e4299')", 10**4299, id="longest_decimal_python_writes_as_int"),
+        param("Decimal('1e4300')", float("inf"), id="decimal_one_digit_longer"),
         param("Decimal('1e300000')", float("inf"), id="decimal_no_float_can_hold"),
+        param("[order, {'same': order}]", [{"id": 7}, {"same": {"id": 7}}], id="used_twice"),
     ],
 )
 def test_result_reaches_the_caller_as_lambda_would_return_it(invoke, capsys, returned, expected):
@@ -154,6 +160,7 @@ def test_result_reaches_the_caller_as_lambda_would_return_it(invoke, capsys, ret
         "class Record:\n"
         "    def _asdict(self):\n"
         "        return {'id': 7, 'state': b'new'}\n"
+        "order = {'id': 7}\n"
         f"def main(event, context):\n    return {returned}\n"
     )
 
@@ -255,7 +262,8 @@ def test_failed_handler_fails_the_lambda(invoke, capsys, body, error_type, messa
 
     # What Lambda reports as errorType and errorMessage
     assert (type(error.value).__name__, str(error.value)) == (error_type, message)
-    assert message in capsys.readouterr().out
+    # The terminal wraps a long line
+    assert message in " ".join(capsys.readouterr().out.split())
 
 
 def test_request_whose_caller_gave_up_is_skipped(dev, project_cwd, capsys):
@@ -278,9 +286,10 @@ def test_request_whose_caller_gave_up_is_skipped(dev, project_cwd, capsys):
 
     assert dev.call({"order": "third", "takes": 0}) == "third"
     assert log.read_text().split() == ["first", "third"]
-    out = capsys.readouterr().out
-    assert "Skipped a request" in out
-    assert "clock" in out
+    out = " ".join(capsys.readouterr().out.split())  # the terminal wraps the line
+    skipped = r"Skipped a request for test_function: AWS stopped waiting for it \d\.\d s ago"
+    assert re.search(skipped, out)
+    assert "check that this computer's clock is right" in out
 
 
 def test_error_that_has_no_text_still_fails_the_lambda(invoke, capsys):
