@@ -53,6 +53,7 @@ def test_connect_to_appsync(mock_json_dumps, mock_b64encode, mock_connect):
     mock_connect.assert_called_once_with(
         "wss://realtime.example.com/event/realtime",
         subprotocols=["aws-appsync-event-ws", "header-encoded_auth"],
+        max_queue=None,
     )
     mock_ws.send.assert_called_once_with('{"type": "connection_init"}')
     assert result == mock_ws

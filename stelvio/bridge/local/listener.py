@@ -48,7 +48,11 @@ async def connect_to_appsync(config: dict) -> websockets.WebSocketClientProtocol
     # Connect
     uri = f"wss://{config['realtime_endpoint']}/event/realtime"
 
-    ws = await websockets.connect(uri, subprotocols=["aws-appsync-event-ws", f"header-{auth_b64}"])
+    # Nothing reads messages while a handler runs. With the default limit of 16 the library stops
+    # reading too, misses the answer to its own ping and closes the connection.
+    ws = await websockets.connect(
+        uri, subprotocols=["aws-appsync-event-ws", f"header-{auth_b64}"], max_queue=None
+    )
 
     # Send connection_init (optional but recommended)
     init_message = {"type": "connection_init"}
