@@ -13,8 +13,8 @@
 - **`Ctrl+C` stops `stlv dev` even while a handler is running.** Before, it could hang for up to 5 minutes.
 - **`stlv dev` matches the deployed Lambda.** `context.function_name` and the `AWS_LAMBDA_*` env vars are set, and a request waits for the Function's `timeout` (up to 25 s for HTTP), not 16 s.
 - **A handler that fails in `stlv dev` now fails its Lambda.** Queues, streams and `Cron` retry it, and a `RestApi` authorizer's `raise Exception("Unauthorized")` is a 401. Before, AWS saw a success and dropped the message. While `stlv dev` is off, a queue keeps its messages until they expire or move to the dead-letter queue. → [Errors and retries](concepts/dev-mode.md#errors-and-retries)
-- **`stlv dev` answers for handlers that return `None`, a list, `bytes` or a `Decimal`.** Before, the call hung until the timeout.
-- **`stlv dev` keeps running when a handler raises `CancelledError` or many events arrive at once.** Before, it stopped.
+- **`stlv dev` answers for handlers that return `None` or a list.** Before, the call hung until the timeout.
+- **`stlv dev` keeps running when many events arrive at once.** Before, it stopped.
 - **Router rejects route paths it routed wrong.** `/api/`, `api` or a `?` deployed but routed wrong. Use `/api`, `/api/*` or `/*`. A route that an earlier route always catches (`/api` next to `/api*`) is rejected too. A `*` mid-path (`/images/*.jpg`) now works for a Bucket too.
 - **Adding a Router route no longer touches the other routes' resources.** Before, a new `/static/*` could leave a bucket route at 403. Existing stacks: deploy once with routes unchanged first. If a route must change in that deploy, see [Upgrading](components/aws/cloudfront-router.md#upgrading-an-existing-router).
 

@@ -70,9 +70,6 @@ For these callers the Lambda also fails while `stlv dev` isn't running, with a `
 
 Each of those tries runs the stub for the Function's whole `timeout`, and AWS bills it. To end that, run `stlv deploy`.
 
-!!! note
-    Dev mode tells an HTTP request by the shape of its event. If you pass a whole API event on as the payload of another function, a failure of that function comes back as a 500 result, not as a failed Lambda.
-
 ## Limitations
 
 ### Target Architecture
