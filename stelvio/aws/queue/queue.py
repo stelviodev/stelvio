@@ -42,7 +42,8 @@ class DlqConfig:
 
     Args:
         queue: Dead-letter queue component.
-        retry: Number of times a message is retried before being sent to DLQ (default: 3).
+        retry: Number of times a message is tried, the first time included, before it moves to
+            the DLQ (default: 3).
     """
 
     queue: Queue | str

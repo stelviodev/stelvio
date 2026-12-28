@@ -82,7 +82,7 @@ Since your workstation is likely equipped with more RAM than your Lambda functio
 
 A dev request waits for your handler up to the Function's `timeout`. For API routes and Function URLs the wait is capped at 25 s, because API Gateway cuts a request off soon after: at [29 s](https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-execution-service-limits-table.html) for a `RestApi` and [30 s](https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-quotas.html) for an `HttpApi`. When the wait ends, the caller gets "Local dev server did not respond within 25.0 s", with the seconds it waited. The message is the same when `stlv dev` isn't running.
 
-Your local handler keeps running after that. A queue, stream, topic, bucket or `Cron` event comes again, and the handler runs a second time. Raise the Function's `timeout` before you stop at a breakpoint in one.
+Your local handler keeps running after that. A queue, stream, topic, bucket or `Cron` event comes again, and the handler runs a second time. Raise the Function's `timeout` before you stop at a breakpoint in one. For a queue, raise its `visibility_timeout` to at least the same value.
 
 ### One handler at a time
 
