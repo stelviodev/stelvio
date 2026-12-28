@@ -820,8 +820,8 @@ def temporary_environment(
         sys.path[:] = original_path
 
 
-# Held for good: a collected `TextIOWrapper(sys.stdout.buffer)` closes the terminal under it
-_terminal_wrappers = []
+# Held for good: a collected stream closes what it wraps, such as the terminal
+_held_streams = []
 
 
 @contextmanager
@@ -841,17 +841,22 @@ def _terminal_streams_restored() -> Generator[None, None, None]:
         for name, stream in originals.items()
         if isinstance(stream, io.TextIOWrapper)
     }
+    finished = False
     try:
         yield
+        finished = True
     finally:
         for name, original in originals.items():
             replaced = getattr(sys, name, None)
+            if not finished:
+                # Ctrl+C, and the handler may still print: closing its stream here waits for it
+                _held_streams.append(replaced)
             # Not every replacement: a log file has to close, and an object of the file's own
             # class keeps its whole module alive
-            if replaced is not original and isinstance(replaced, io.IOBase):
+            elif replaced is not original and isinstance(replaced, io.IOBase):
                 fileno = _fileno(replaced)
                 if fileno is not None and fileno in filenos.values():
-                    _terminal_wrappers.append(replaced)
+                    _held_streams.append(replaced)
             detached = name in settings and _is_detached(original)
             setattr(sys, name, io.TextIOWrapper(**settings[name]) if detached else original)
 

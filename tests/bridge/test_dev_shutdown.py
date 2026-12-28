@@ -24,6 +24,7 @@ from stelvio.bridge.local import listener
         "import",
         "own_signal_handlers",
         "own_alarm",
+        "full_pipe",
         "detached_stdout",
         "detached_stderr",
         "worker",

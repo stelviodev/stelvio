@@ -37,6 +37,14 @@ HANDLER_FILES = {
         "    time.sleep(0.2)\n"
         "    blocked_handler(event, context)\n"
     ),
+    # Prints into a pipe that is full, as nothing reads it
+    "full_pipe": (
+        "import os, sys\n"
+        "sys.stdout = open(os.pipe()[1], 'w')\n"
+        "def main(event, context):\n"
+        "    print('HANDLER_STARTED', file=sys.__stdout__, flush=True)\n"
+        "    while True:\n        print('x' * 1000, flush=True)\n"
+    ),
 }
 for stream in ("stdout", "stderr"):
     HANDLER_FILES[f"detached_{stream}"] = (
