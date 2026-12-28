@@ -25,6 +25,17 @@ HANDLER_FILES = {
         "for number in (signal.SIGTERM, signal.SIGINT):\n"
         "    signal.signal(number, lambda *_: None)\n"
     ),
+    # A timeout of the handler's own. Its handler is not set, and an alarm without one ends
+    # the process.
+    "own_alarm": (
+        "import signal, time\n"
+        "from __main__ import blocked_handler\n"
+        "signal.signal(signal.SIGALRM, lambda *_: None)\n"
+        "def main(event, context):\n"
+        "    signal.setitimer(signal.ITIMER_REAL, 0.05)\n"
+        "    time.sleep(0.2)\n"
+        "    blocked_handler(event, context)\n"
+    ),
 }
 HANDLER_FILE = "from __main__ import blocked_handler as main\n"
 

@@ -501,6 +501,28 @@ def test_handler_runs_a_coroutine_as_on_lambda(invoke, run, where):
     assert invoke(source, {}) == ["orders"]
 
 
+@mark.parametrize(
+    ("load", "call"),
+    [
+        param("import signal", "signal.signal(signal.SIGTERM, print)", id="module"),
+        param("from signal import SIGTERM, signal", "signal(SIGTERM, print)", id="name"),
+    ],
+)
+def test_signal_handler_set_while_the_handler_runs_fails_the_lambda(invoke, load, call):
+    with raises(Exception, match=r"^signal only works in main thread of the main interpreter$"):
+        invoke(f"{load}\ndef main(event, context):\n    {call}\n", {})
+
+
+def test_handler_file_can_set_a_signal_handler_on_its_loop(invoke):
+    source = (
+        "import asyncio, signal\n"
+        "asyncio.get_event_loop().add_signal_handler(signal.SIGTERM, print)\n"
+        "def main(event, context):\n    return event\n"
+    )
+
+    assert invoke(source, {"order": 1}) == {"order": 1}
+
+
 def test_package_first_imported_by_a_handler_file_can_set_signals_later(
     invoke, tmp_path_factory, monkeypatch
 ):

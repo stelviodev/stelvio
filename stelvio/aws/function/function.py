@@ -724,18 +724,31 @@ def _signal_handlers_ignored() -> Generator[None, None, None]:
     effect: Python takes them on the main thread only, where they would replace those of
     `stlv dev`."""
     set_handler = signal.signal
+    set_loop_handler = asyncio.SelectorEventLoop.add_signal_handler
+    importing = True
 
-    def ignore(signalnum: int, handler: object) -> object:
-        # A module that did `from signal import signal` during the import keeps this function
-        if threading.current_thread() is threading.main_thread():
-            return set_handler(signalnum, handler)
-        return signal.getsignal(signalnum)
+    # Both check by themselves whether they still ignore: a module that did
+    # `from signal import signal` during the import keeps this function
+    def ignored() -> bool:
+        return importing and threading.current_thread() is not threading.main_thread()
 
-    signal.signal = ignore
+    def signal_(signalnum: int, handler: object) -> object:
+        return signal.getsignal(signalnum) if ignored() else set_handler(signalnum, handler)
+
+    def add_signal_handler(
+        loop: asyncio.SelectorEventLoop, sig: int, callback: Callable, *args: object
+    ) -> None:
+        if not ignored():
+            set_loop_handler(loop, sig, callback, *args)
+
+    signal.signal = signal_
+    asyncio.SelectorEventLoop.add_signal_handler = add_signal_handler
     try:
         yield
     finally:
+        importing = False
         signal.signal = set_handler
+        asyncio.SelectorEventLoop.add_signal_handler = set_loop_handler
 
 
 # Held for good: a collected `TextIOWrapper(sys.stdout.buffer)` closes the terminal under it

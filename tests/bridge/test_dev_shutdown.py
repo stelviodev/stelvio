@@ -16,10 +16,14 @@ import pytest
 from stelvio.bridge.local import listener
 
 
-@pytest.mark.parametrize("interrupt_phase", ["parent", "import", "own_signal_handlers", "worker"])
+@pytest.mark.parametrize(
+    "interrupt_phase", ["parent", "import", "own_signal_handlers", "own_alarm", "worker"]
+)
 def test_cli_interrupt_exits_with_blocked_handler(interrupt_phase, tmp_path):
     if interrupt_phase == "worker" and not hasattr(signal, "pthread_kill"):
         pytest.skip("Thread-directed signals require pthread_kill")
+    if interrupt_phase == "own_alarm" and not hasattr(signal, "SIGALRM"):
+        pytest.skip("Windows has no SIGALRM")
     with subprocess.Popen(  # noqa: S603
         [
             sys.executable,

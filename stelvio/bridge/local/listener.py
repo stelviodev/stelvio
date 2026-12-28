@@ -328,7 +328,28 @@ def _signal_wakeup(loop: asyncio.AbstractEventLoop) -> Iterator[None]:
             loop.remove_reader(reader.fileno())
 
 
+@contextlib.contextmanager
+def _alarms_survived() -> Iterator[None]:
+    """Keep `stlv dev` alive when a handler's alarm goes off. A handler file can start one, but not
+    set its handler: Python takes that on the main thread only. Without any, the alarm ends the
+    process."""
+    if (
+        threading.current_thread() is not threading.main_thread()
+        or not hasattr(signal, "SIGALRM")
+        or signal.getsignal(signal.SIGALRM) is not signal.SIG_DFL
+    ):
+        yield
+        return
+
+    # Not SIG_IGN: the programs a handler starts would inherit it
+    signal.signal(signal.SIGALRM, lambda *_: None)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGALRM, signal.SIG_DFL)
+
+
 def run_bridge_server(region: str, profile: str, app_name: str, env: str) -> None:
     """Run the bridge without joining its handler pool on interruption."""
-    with asyncio.Runner() as runner, _signal_wakeup(runner.get_loop()):
+    with asyncio.Runner() as runner, _signal_wakeup(runner.get_loop()), _alarms_survived():
         runner.run(main(region=region, profile=profile, app_name=app_name, env=env))
