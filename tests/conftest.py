@@ -259,7 +259,8 @@ def project_cwd(monkeypatch, pytestconfig, tmp_path):
     # Handlers import by bare name (`handler`, `utils`); dev evicts only modules under the
     # current project root, and this root is gone after the test, so drop what it imported.
     root = str(temp_project_dir)
-    for name, module in list(sys.modules.items()):
+    # Reversed: a folder without `__init__.py` finds its path through its parent's entry
+    for name, module in sorted(sys.modules.items(), reverse=True):
         path = getattr(module, "__file__", None) or next(
             iter(getattr(module, "__path__", None) or []), None
         )

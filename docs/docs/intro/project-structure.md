@@ -110,6 +110,11 @@ app = StelvioApp("my-project", modules=["infra/**/*.py"])
 # Or explicit module names
 app = StelvioApp("my-project",
                  modules=["infra.tables", "infra.api", "infra.functions"])
+
+
+@app.run
+def run() -> None:
+    pass  # Required, even when every component is in a module
 ```
 
 ```python title="infra/tables.py"
@@ -117,6 +122,11 @@ from stelvio.aws.dynamo_db import DynamoTable
 
 users_table = DynamoTable("users", ...)  # Works at module level with auto-discovery
 ```
+
+A glob pattern starts at the project root, so `infra/**/*.py` leaves `services/orders/infra/` out. Use
+`services/*/infra/*.py` for that one. Stelvio skips a matching file, with no error, when Python
+can't import it by name (`infra/my-tables.py`), when it is called `__main__.py`, or when it is in a
+`build`, `dist`, `node_modules` or hidden folder. A pattern that leaves nothing to import fails the deploy.
 
 ### Third Solution: import inside run function
 
@@ -138,10 +148,10 @@ Also IDEs, linters or other tools might flag or remove such imports as they're
 unused.
 
 !!! important "Auto-Discovery Requirements"
-With auto-discovery, components **must** be created at module level (top of
-file) because Stelvio only imports the modules - it doesn't call any functions
-inside them. The timing works because Stelvio imports these files after the
-config is loaded.
+    With auto-discovery, components **must** be created at module level (top of
+    file) because Stelvio only imports the modules - it doesn't call any functions
+    inside them. The timing works because Stelvio imports these files after the
+    config is loaded.
 
 ### Importing Between Infrastructure Files
 
@@ -150,8 +160,7 @@ Of course, you can and import between your infrastructure files:
 ```python
 # infra/functions.py
 from stelvio.aws.function import Function
-from infra.storage.users import
-    users_table  # Importing from other infrastructure files
+from infra.storage.users import users_table  # Importing from other infrastructure files
 
 users_func = Function(
     name="process-users",
@@ -207,7 +216,7 @@ my-project/
 ├── stlv_app.py
 └── services/
     ├── users/
-    │   ├── infra.py    # Any file name works if `modules` matches it
+    │   ├── infra.py    # Loaded by modules=["services/*/infra.py"]
     │   └── handler.py
     └── orders/
         ├── infra.py

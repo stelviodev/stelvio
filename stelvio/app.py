@@ -6,9 +6,10 @@ from typing import Any, ClassVar, final
 
 from stelvio.component import Component, ComponentRegistry
 from stelvio.config import StelvioAppConfig
+from stelvio.exceptions import StelvioValidationError
 from stelvio.link import LinkConfig
 
-from .project import get_project_root
+from .project import get_project_root, project_root_on_sys_path
 
 logger = logging.getLogger(__name__)
 
@@ -77,8 +78,9 @@ class StelvioApp:
             raise RuntimeError("No @StelvioApp.run function defined.")
 
         def run() -> None:
-            self._run_func()
-            self.drive()
+            with project_root_on_sys_path():
+                self._run_func()
+                self.drive()
 
         return run
 
@@ -91,34 +93,55 @@ class StelvioApp:
 
     def drive(self) -> None:
         if self._modules:
-            self._load_modules(self._modules, get_project_root())
+            self._load_modules(self._modules)
         # Brm brm, vroooom through those infrastructure deployments
         # like an Alfa Romeo through those Stelvio hairpins
         for i in ComponentRegistry.all_instances():
             _ = i.resources
 
-    def _load_modules(self, modules: list[str], project_root: Path) -> None:
-        exclude_dirs = {"__pycache__", "build", "dist", "node_modules", ".egg-info"}
+    def _load_modules(self, modules: list[str]) -> None:
         for pattern in modules:
-            # Direct module import
-            if "." in pattern and not any(c in pattern for c in "/*?[]"):
+            if not any(c in pattern for c in "/*?[]"):
                 import_module(pattern)
                 continue
 
-            # Glob pattern
-            files = project_root.rglob(pattern)
+            files = _glob_module_files(pattern)
+            if not files:
+                raise StelvioValidationError(
+                    f"modules pattern '{pattern}' matches no Python module in "
+                    f"{get_project_root()}. A pattern starts at the project root, for example "
+                    "'infra/**/*.py', and each folder and file name it matches must be a valid "
+                    "Python name. Stelvio skips build, dist, node_modules and hidden folders."
+                )
+            for name, file in files.items():
+                module = import_module(name)
+                loaded = getattr(module, "__file__", None) or "a built-in module"
+                # `queue.py` at the root: Python returns its own, already imported `queue`
+                if Path(loaded).resolve() != file.resolve():
+                    raise StelvioValidationError(
+                        f"modules pattern '{pattern}' matches {file}, but importing '{name}' "
+                        f"gives {loaded}. Rename the file."
+                    )
 
-            for file in files:
-                path = Path(file)
 
-                # Skip hidden folders (any part starts with .)
-                if any(part.startswith(".") for part in path.parts):
-                    continue
-
-                if path.suffix == ".py" and not any(
-                    excluded in path.parts for excluded in exclude_dirs
-                ):
-                    parts = list(path.with_suffix("").parts)
-                    if all(part.isidentifier() for part in parts):
-                        module_path = ".".join(parts)
-                        import_module(module_path)
+def _glob_module_files(pattern: str) -> dict[str, Path]:
+    # `__main__.py` is a program's entry point, and the name `__main__` is the running `stlv`
+    exclude = {"__pycache__", "build", "dist", "node_modules", "__main__.py"}
+    root = get_project_root()
+    try:
+        matches = sorted(root.glob(pattern))
+    except (ValueError, NotImplementedError) as e:
+        raise StelvioValidationError(
+            f"Invalid modules pattern '{pattern}': {e}. A pattern is relative to the project "
+            "root, for example 'infra/**/*.py'."
+        ) from e
+    files = {}
+    for file in matches:
+        path = file.relative_to(root)
+        if path.suffix != ".py" or exclude.intersection(path.parts):
+            continue
+        # `infra.__init__` would run the package's file a second time, after `infra`
+        parts = path.parent.parts if path.name == "__init__.py" else path.with_suffix("").parts
+        if parts and all(part.isidentifier() for part in parts):
+            files[".".join(parts)] = file
+    return files

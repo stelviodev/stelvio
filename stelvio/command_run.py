@@ -77,7 +77,12 @@ from stelvio.config import StelvioAppConfig
 from stelvio.context import AppContext, _ContextStore, context
 from stelvio.exceptions import StateLockedError, StelvioValidationError
 from stelvio.home import Home
-from stelvio.project import get_dot_stelvio_dir, get_project_root, get_user_env
+from stelvio.project import (
+    get_dot_stelvio_dir,
+    get_project_root,
+    get_user_env,
+    project_root_on_sys_path,
+)
 from stelvio.provider import ProviderStore, aws_default_tags
 from stelvio.pulumi import get_stelvio_config_dir
 
@@ -241,19 +246,12 @@ def _load_app_config(env: str) -> tuple[StelvioApp, StelvioAppConfig]:
     logger.debug("CWD %s", Path.cwd())
     logger.debug("SYS PATH %s", sys.path)
 
-    original_sys_path = list(sys.path)
-    project_root = get_project_root()
-    logger.debug("PROJECT ROOT: %s", project_root)
-    if project_root not in sys.path:
-        sys.path.insert(0, str(project_root))
-    try:
+    logger.debug("PROJECT ROOT: %s", get_project_root())
+    with project_root_on_sys_path():
         import_module("stlv_app")
-    finally:
-        sys.path = original_sys_path
-
-    app = StelvioApp.get_instance()
-    logger.debug("Getting project configuration for environment: %s", env)
-    config = app._execute_user_config_func(env)  # noqa: SLF001
+        app = StelvioApp.get_instance()
+        logger.debug("Getting project configuration for environment: %s", env)
+        config = app._execute_user_config_func(env)  # noqa: SLF001
     return app, config
 
 

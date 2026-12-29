@@ -2,6 +2,7 @@
 These tests drive that seam with handler files written into the project copy, the way the
 dev server does after `stack.up`."""
 
+import importlib
 import json
 import os
 import py_compile
@@ -286,6 +287,25 @@ def test_dev_mode_evicts_project_modules_under_an_interpreter_above_the_project(
         assert (await invoke_ok(fn))["body"] == "v1"
         (project_cwd / "functions/app/utils.py").write_text("WHO = 'v2-edited'\n")
         assert (await invoke_ok(fn))["body"] == "v2-edited"
+
+    return check()
+
+
+@pulumi.runtime.test
+def test_dev_mode_runs_a_handler_after_the_app_imported_nested_folders(project_cwd, monkeypatch):
+    """The deploy imports the app's infra files into the same interpreter. Folders without an
+    `__init__.py` find their path through their parent, which eviction removes too."""
+    write_files(
+        project_cwd, {"functions/hello.py": HANDLER_OK, "infra/storage/users.py": "TABLE = 1\n"}
+    )
+    with monkeypatch.context() as patch:
+        patch.syspath_prepend(project_cwd)
+        importlib.import_module("infra.storage.users")
+    fn = Function("fn", handler="functions/hello.main")
+    _ = fn.resources
+
+    async def check():
+        assert await invoke_ok(fn) == {}
 
     return check()
 

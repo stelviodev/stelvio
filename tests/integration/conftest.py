@@ -92,7 +92,8 @@ def pytest_collection_modifyitems(config, items):
 def project_dir(tmp_path):
     """Set up a temp project directory with stlv_app.py and handler files.
 
-    Needed for tests that deploy Functions (Function, Cron, RestApi).
+    `stelvio_env` brings it: every deploy looks up the project root. Name it in a test only to
+    use the path.
     """
     from stelvio.project import get_project_root
 
@@ -116,7 +117,7 @@ def project_dir(tmp_path):
 
 
 @pytest.fixture
-def stelvio_env(request):
+def stelvio_env(request, project_dir):
     env = StelvioTestEnv(
         test_name=request.node.name,
         aws_profile=os.environ.get("STLV_TEST_AWS_PROFILE"),
