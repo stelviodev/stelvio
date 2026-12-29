@@ -175,7 +175,9 @@ class HttpApi(
 
         self._config = parse_config(HttpApiConfig, config, opts)
         if self._config.domain is not None:
-            self._config.domain.register_mapping(self, self._config.api_mapping_key)
+            self._config.domain._claim_mapping_key(  # noqa: SLF001
+                self, self._config.api_mapping_key
+            )
 
     @property
     def domain_name(self) -> str | None:
