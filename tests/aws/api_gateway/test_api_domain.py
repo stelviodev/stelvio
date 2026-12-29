@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import pulumi
-from pytest import raises
+from pytest import mark, raises
 
-from stelvio.aws.api_gateway import ApiDomain
+from stelvio.aws.api_gateway import ApiDomain, HttpApi, WebsocketApi
 
 from ..conftest import assert_urn
 from ..pulumi_mocks import ACCOUNT_ID, DEFAULT_REGION, TP, R, tid
@@ -123,6 +123,22 @@ def test_api_domain_rejects_certificate_arn_with_certificate_customize(
             certificate_arn=_EXTERNAL_CERT_ARN,
             customize={"certificate": {"tags": {"Env": "test"}}},
         )
+
+
+@mark.parametrize(("first", "second"), [(HttpApi, WebsocketApi), (WebsocketApi, HttpApi)])
+@mark.parametrize(("first_key", "second_key"), [("v1", "v2"), (None, None)])
+def test_api_domain_shared_by_http_and_websocket_api_raises(
+    app_context_with_dns, first, second, first_key, second_key
+):
+    domain = ApiDomain("public", domain_name="api.example.com")
+    first("one", domain=domain, api_mapping_key=first_key)
+
+    with raises(ValueError, match=r"api\.example\.com") as error:
+        second("two", domain=domain, api_mapping_key=second_key)
+
+    assert f"{first.__name__} 'one'" in str(error.value)
+    assert f"{second.__name__} 'two'" in str(error.value)
+    assert "different domain" in str(error.value)
 
 
 @pulumi.runtime.test

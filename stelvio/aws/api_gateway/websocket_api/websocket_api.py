@@ -185,6 +185,8 @@ class WebsocketApi(
         self._routes = []
         self._authorizers = {}
         self._config = parse_config(WebsocketApiConfig, config, opts)
+        if self._config.domain is not None:
+            self._config.domain.register_mapping(self, self._config.api_mapping_key)
 
     @property
     def domain_name(self) -> str | None:
@@ -410,7 +412,6 @@ class WebsocketApi(
         stage: apigatewayv2.Stage,
         domain: ApiDomain,
     ) -> apigatewayv2.ApiMapping:
-        domain.register_mapping(self.name, self._config.api_mapping_key)
         return apigatewayv2.ApiMapping(
             context().prefix(f"{self.name}-api-mapping"),
             **self._customizer(

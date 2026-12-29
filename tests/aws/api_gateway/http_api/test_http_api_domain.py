@@ -145,32 +145,25 @@ def test_http_api_implicit_domain_name_collision(app_context_with_dns):
         _ = api.resources
 
 
-@pulumi.runtime.test
-def test_http_api_domain_duplicate_mapping_key_raises(pulumi_mocks, app_context_with_dns):
+def test_http_api_domain_duplicate_mapping_key_raises(app_context_with_dns):
     """Two HttpApis sharing the same ApiDomain with the same mapping_key conflict."""
     domain = ApiDomain("shared", domain_name="api.example.com")
-    api1 = HttpApi("api-one", domain=domain, api_mapping_key="v1")
-    api1.route("GET", "/users", "functions/simple.handler")
-    api2 = HttpApi("api-two", domain=domain, api_mapping_key="v1")
-    api2.route("GET", "/orders", "functions/simple.handler")
+    HttpApi("api-one", domain=domain, api_mapping_key="v1")
 
-    _ = api1.resources
-    with raises(ValueError, match=r"Duplicate api_mapping_key"):
-        _ = api2.resources
+    with raises(ValueError, match=r"Duplicate api_mapping_key 'v1'") as error:
+        HttpApi("api-two", domain=domain, api_mapping_key="v1")
+
+    assert "'api-one'" in str(error.value)
+    assert "'api-two'" in str(error.value)
 
 
-@pulumi.runtime.test
-def test_http_api_domain_duplicate_root_mapping_raises(pulumi_mocks, app_context_with_dns):
+def test_http_api_domain_duplicate_root_mapping_raises(app_context_with_dns):
     """Two HttpApis sharing the same domain with no mapping key conflict at (root)."""
     domain = ApiDomain("shared", domain_name="api.example.com")
-    api1 = HttpApi("api-one", domain=domain)
-    api1.route("GET", "/users", "functions/simple.handler")
-    api2 = HttpApi("api-two", domain=domain)
-    api2.route("GET", "/orders", "functions/simple.handler")
+    HttpApi("api-one", domain=domain)
 
-    _ = api1.resources
     with raises(ValueError, match=r"Duplicate api_mapping_key \(root\)"):
-        _ = api2.resources
+        HttpApi("api-two", domain=domain)
 
 
 def test_http_api_domain_distinct_mapping_keys_allowed(pulumi_mocks, app_context_with_dns):

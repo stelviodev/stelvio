@@ -269,7 +269,8 @@ domain = ApiDomain(
 
 !!! warning "WebSocket and HTTP APIs cannot share a domain"
     A WebSocket API cannot share a custom domain with `HttpApi` or `RestApi`.
-    AWS rejects the `ApiMapping`. Use a separate domain for WebSocket APIs.
+    Use a separate domain for WebSocket APIs. Passing one `ApiDomain` to both an
+    `HttpApi` and a `WebsocketApi` raises an error.
 
 !!! tip "Disable the default endpoint"
     Set `disable_execute_api_endpoint=True` when all clients should use your
