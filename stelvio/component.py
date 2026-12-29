@@ -391,7 +391,8 @@ class BridgeableMixin(ABC):
 type ChildLabel = Callable[[str], str | None]
 
 
-# The components one ApiDomain can serve together; named, not imported: core imports no AWS.
+# A domain clash between two of these gets the ApiDomain hint. One ApiDomain serves HTTP APIs or
+# WebSocket APIs, never both. Named, not imported: core imports no AWS.
 _API_DOMAIN_SHARERS = {"ApiDomain", "HttpApi", "WebsocketApi"}
 
 
@@ -433,7 +434,8 @@ class ComponentRegistry:
         if holder is not owner:
             kinds = {type(holder).__name__, type(owner).__name__}
             hint = (
-                " To serve several APIs on one domain, pass one ApiDomain to each."
+                " To serve several HTTP APIs, or several WebSocket APIs, on one domain, pass the "
+                "same ApiDomain to each."
                 if kinds <= _API_DOMAIN_SHARERS
                 else ""
             )
