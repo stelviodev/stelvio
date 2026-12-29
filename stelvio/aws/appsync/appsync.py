@@ -53,7 +53,7 @@ from stelvio.component import (
     parse_config,
     resource_name,
 )
-from stelvio.dns import DnsProviderNotConfiguredError, Record
+from stelvio.dns import Record, require_dns_provider
 from stelvio.link import LinkableMixin, LinkConfig
 from stelvio.provider import ProviderStore
 
@@ -107,6 +107,7 @@ class AppSync(Component[AppSyncResources, AppSyncCustomizationDict], LinkableMix
         self._config = parse_config(AppSyncConfig, config, opts)
         self._schema = read_schema_input(self._config.schema)
         if self._config.domain_name is not None:
+            require_dns_provider(self._config.domain_name, self)
             ComponentRegistry.claim_domain(self._config.domain_name, self)
 
         self._data_sources: dict[str, AppSyncDataSource] = {}
@@ -579,13 +580,6 @@ class AppSync(Component[AppSyncResources, AppSyncCustomizationDict], LinkableMix
         if self._config.domain_name is None:
             return {}
 
-        dns = context().dns
-        if dns is None:
-            raise DnsProviderNotConfiguredError(
-                "DNS provider is not configured. "
-                "Please set up a DNS provider to use custom domains."
-            )
-
         # AppSync custom domains run on CloudFront, whose certificates must be in us-east-1
         acm_validated_domain = acm.AcmValidatedDomain(
             f"{self.name}-acm-domain",
@@ -621,7 +615,7 @@ class AppSync(Component[AppSyncResources, AppSyncCustomizationDict], LinkableMix
             opts=self._resource_opts(),
         )
 
-        record = dns.create_record(
+        record = context().dns.create_record(
             resource_name=resource_name(f"{self.name}-domain-record", limit=255),
             **self._customizer(
                 "domain_dns_record",

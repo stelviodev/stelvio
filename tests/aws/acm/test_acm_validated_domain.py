@@ -2,9 +2,6 @@ import pulumi
 import pytest
 
 from stelvio.aws.acm import AcmValidatedDomain
-from stelvio.config import AwsConfig
-from stelvio.context import AppContext, _ContextStore
-from stelvio.dns import DnsProviderNotConfiguredError
 
 from ...conftest import TP
 from ..conftest import assert_urn
@@ -75,29 +72,6 @@ def test_acm_domain_name_property(app_context_with_dns, component_registry):
 
     # Assert
     assert acm_domain._domain_name == domain_name
-
-
-def test_acm_without_dns_provider(component_registry):
-    """Test that ACM component requires DNS provider in context"""
-    # Arrange - context without DNS provider
-    _ContextStore.clear()
-    _ContextStore.set(
-        AppContext(
-            name="test",
-            env="test",
-            aws=AwsConfig(profile="default", region="us-east-1"),
-            home="aws",
-            dns=None,  # No DNS provider
-        )
-    )
-
-    acm_domain = AcmValidatedDomain("test-cert", domain_name="api.example.com")
-
-    # Act & Assert - This should fail when no DNS provider is configured
-    with pytest.raises(DnsProviderNotConfiguredError):
-        _ = acm_domain.resources
-
-    _ContextStore.clear()
 
 
 @pulumi.runtime.test

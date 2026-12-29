@@ -13,6 +13,7 @@ from stelvio.aws.api_gateway.validators import url_domain, validate_domain_name
 from stelvio.aws.cloudfront import CloudFrontDistribution
 from stelvio.aws.s3.s3 import Bucket, BucketCustomizationDict
 from stelvio.component import Component, ComponentRegistry, resource_name
+from stelvio.dns import require_dns_provider
 from stelvio.provider import ProviderStore
 
 if TYPE_CHECKING:
@@ -82,6 +83,7 @@ class S3StaticWebsite(Component[S3StaticWebsiteResources, S3StaticWebsiteCustomi
         # Truthy check: "" keeps meaning "no domain", e.g. `os.getenv("DOMAIN", "")`.
         if custom_domain:
             validate_domain_name(custom_domain, field_name="custom_domain", wildcard=True)
+            require_dns_provider(custom_domain, self)
             ComponentRegistry.claim_domain(custom_domain, self)
 
     def _create_resources(self) -> S3StaticWebsiteResources:

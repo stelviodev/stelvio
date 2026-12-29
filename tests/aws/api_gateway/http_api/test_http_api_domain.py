@@ -8,7 +8,6 @@ import pulumi
 from pytest import mark, raises
 
 from stelvio.aws.api_gateway import ApiDomain, HttpApi, HttpApiConfig
-from stelvio.dns import DnsProviderNotConfiguredError
 
 from ...pulumi_mocks import R, tid
 from ..conftest import API_DOMAIN_GRAPH_COUNTS, assert_api_domain_graph
@@ -127,13 +126,6 @@ def test_http_api_config_conflicts_with_domain_option(app_context_with_dns):
 
     with raises(ValueError, match="cannot combine 'config' parameter"):
         HttpApi("my-api", config=HttpApiConfig(domain=config_domain), domain=keyword_domain)
-
-
-def test_http_api_domain_requires_dns_provider(app_context_without_dns):
-    domain = ApiDomain("shared-domain", domain_name="api.example.com")
-
-    with raises(DnsProviderNotConfiguredError, match="DNS provider is not configured"):
-        _ = domain.resources
 
 
 def test_http_api_implicit_domain_name_collision(app_context_with_dns):

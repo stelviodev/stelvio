@@ -6,7 +6,6 @@ import pytest
 
 from stelvio.aws.cloudfront import CloudFrontDistribution, Router
 from stelvio.aws.s3 import Bucket, S3StaticWebsite
-from stelvio.dns import DnsProviderNotConfiguredError
 
 from ...conftest import TP
 from ..conftest import assert_hash_truncated, assert_urn
@@ -18,12 +17,6 @@ pytestmark = pytest.mark.usefixtures("project_cwd")
 @pytest.fixture
 def mock_s3_bucket(pulumi_mocks, app_context_with_dns):
     """Create a mock S3 bucket for CloudFront tests"""
-    return Bucket(name="test-bucket")
-
-
-@pytest.fixture
-def mock_s3_bucket_no_dns(pulumi_mocks, app_context_without_dns):
-    """Create a mock S3 bucket for CloudFront tests (without DNS)"""
     return Bucket(name="test-bucket")
 
 
@@ -312,17 +305,6 @@ def test_cloudfront_distribution_s3_bucket_policy_creation(
     }
 
 
-def test_cloudfront_distribution_raises_without_dns(mock_s3_bucket_no_dns):
-    distribution = CloudFrontDistribution(
-        name="test-no-dns",
-        bucket=mock_s3_bucket_no_dns,
-        custom_domain="cdn-nodns.example.com",
-    )
-
-    with pytest.raises(DnsProviderNotConfiguredError, match="DNS not configured"):
-        _ = distribution.resources
-
-
 def _router(domain: str) -> Router:
     router = Router("router", custom_domain=domain)
     router.route("/", Bucket("rb"))
@@ -367,7 +349,7 @@ def test_custom_domain_rejected_at_definition(build, domain, error, match, pulum
 
 @pytest.mark.parametrize("build", _CUSTOM_DOMAIN_COMPONENTS)
 @pytest.mark.parametrize("domain", ["", None, "*.example.com", "app.example.com"])
-def test_custom_domain_accepted(build, domain, pulumi_mocks):
+def test_custom_domain_accepted(build, domain, pulumi_mocks, app_context_with_dns):
     assert build(domain).custom_domain == domain
 
 

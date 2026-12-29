@@ -10,7 +10,7 @@ from stelvio import context
 from stelvio.aws.acm import AcmValidatedDomain
 from stelvio.aws.api_gateway.validators import validate_domain_name
 from stelvio.component import Component, ComponentRegistry
-from stelvio.dns import Dns, DnsProviderNotConfiguredError, Record
+from stelvio.dns import Record, require_dns_provider
 from stelvio.provider import ProviderStore, aws_dns_suffix
 
 if TYPE_CHECKING:
@@ -48,8 +48,9 @@ class ApiDomain(Component[ApiDomainResources, ApiDomainCustomizationDict]):
     """Standalone custom domain for API Gateway v2.
 
     Owns the ACM certificate (unless ``certificate_arn`` is provided), the
-    apigatewayv2 DomainName resource, and the public DNS record. Multiple APIs
-    can share one ApiDomain using distinct api_mapping_key values.
+    apigatewayv2 DomainName resource, and the public DNS record. Several HTTP
+    APIs, or several WebSocket APIs, can share one ApiDomain using distinct api_mapping_key
+    values.
     """
 
     _domain_name: str
@@ -81,6 +82,7 @@ class ApiDomain(Component[ApiDomainResources, ApiDomainCustomizationDict]):
                 "Use 'certificate_arn' for an existing ACM certificate, or "
                 "customize['certificate'] to configure certificate creation."
             )
+        require_dns_provider(domain_name, self)
         # A child's domain is its parent API's `domain_name`, already claimed.
         if parent is None:
             ComponentRegistry.claim_domain(domain_name, self)
@@ -115,13 +117,6 @@ class ApiDomain(Component[ApiDomainResources, ApiDomainCustomizationDict]):
         self._registered_mappings[mapping_key] = api_name
 
     def _create_resources(self) -> ApiDomainResources:
-        dns = context().dns
-        if dns is None:
-            raise DnsProviderNotConfiguredError(
-                "DNS provider is not configured. "
-                "Please set up a DNS provider to use custom domains."
-            )
-
         acm_domain: AcmValidatedDomain | None = None
         if self._certificate_arn is not None:
             certificate_arn = self._certificate_arn
@@ -165,7 +160,7 @@ class ApiDomain(Component[ApiDomainResources, ApiDomainCustomizationDict]):
         )
 
         # 3. Point DNS at the API Gateway regional domain (CNAME).
-        dns_record = self._create_dns_record(dns, custom_domain)
+        dns_record = self._create_dns_record(custom_domain)
 
         return ApiDomainResources(
             acm_domain=acm_domain,
@@ -175,14 +170,13 @@ class ApiDomain(Component[ApiDomainResources, ApiDomainCustomizationDict]):
 
     def _create_dns_record(
         self,
-        dns: Dns,
         custom_domain: pulumi_aws.apigatewayv2.DomainName,
     ) -> Record:
         resource_name = context().prefix(f"{self.name}-dns-record")
         target = custom_domain.domain_name_configuration.apply(
             lambda cfg: cfg["target_domain_name"]
         )
-        return dns.create_record(
+        return context().dns.create_record(
             resource_name=resource_name,
             name=self._domain_name,
             **self._customizer(

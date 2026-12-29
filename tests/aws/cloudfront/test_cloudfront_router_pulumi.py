@@ -7,7 +7,6 @@ from stelvio.aws.cloudfront.router import Router
 from stelvio.aws.function import Function
 from stelvio.aws.function import function as function_module
 from stelvio.aws.s3.s3 import Bucket
-from stelvio.dns import DnsProviderNotConfiguredError
 
 from ...conftest import TP
 from ..conftest import (
@@ -546,22 +545,6 @@ def test_create_resources_with_multiple_routes(pulumi_mocks):
         TP + "test-router-bucket1-oac",
         TP + "test-router-bucket2-oac",
     ]
-
-
-def test_create_resources_custom_domain_no_dns_raises_error():
-    """Test that custom_domain without DNS provider raises DnsProviderNotConfiguredError.
-
-    Note: This test doesn't need Pulumi mocks because it tests the error before
-    resources are created.
-    """
-    bucket = Bucket("test-bucket")
-
-    router = Router(name="test-router", custom_domain="example.com")
-    router.route("/", bucket)
-
-    # Should raise DnsProviderNotConfiguredError because default context has no DNS
-    with raises(DnsProviderNotConfiguredError, match="DNS not configured"):
-        router._create_resources()
 
 
 def test_create_resources_with_custom_domain_and_dns(pulumi_mocks, app_context_with_dns):

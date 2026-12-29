@@ -70,7 +70,7 @@ from stelvio.component import (
     parse_config,
     resource_name,
 )
-from stelvio.dns import DnsProviderNotConfiguredError
+from stelvio.dns import require_dns_provider
 from stelvio.link import LinkableMixin, LinkConfig
 from stelvio.provider import ProviderStore, aws_region_of
 
@@ -138,6 +138,7 @@ class RestApi(Component[RestApiResources, RestApiCustomizationDict], LinkableMix
         self._validate_cors_for_rest_api()
         self._cors_env_vars = cors_env_vars(self._config.normalized_cors)
         if self._config.domain_name is not None:
+            require_dns_provider(self._config.domain_name, self)
             ComponentRegistry.claim_domain(self._config.domain_name, self)
 
     def _validate_cors_for_rest_api(self) -> None:
@@ -847,14 +848,6 @@ class RestApi(Component[RestApiResources, RestApiCustomizationDict], LinkableMix
         if not domain_name:
             raise ValueError("Domain name cannot be empty")
 
-        dns = context().dns
-
-        if dns is None:
-            raise DnsProviderNotConfiguredError(
-                "DNS provider is not configured in the context. "
-                "Please set up a DNS provider to use custom domains."
-            )
-
         is_edge = endpoint_type == "edge"
 
         # 1-3 - Create the ACM certificate and validation record
@@ -901,7 +894,7 @@ class RestApi(Component[RestApiResources, RestApiCustomizationDict], LinkableMix
             if is_edge
             else aws_custom_domain_name.regional_domain_name
         )
-        api_record = dns.create_record(
+        api_record = context().dns.create_record(
             resource_name=context().prefix(f"{self.name}-custom-domain-record"),
             name=domain_name,
             **self._customizer(

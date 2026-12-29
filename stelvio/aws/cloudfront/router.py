@@ -18,7 +18,7 @@ from stelvio.aws.cloudfront.origins.registry import CloudfrontAdapterRegistry
 from stelvio.aws.function import Function, FunctionUrlConfig, FunctionUrlConfigDict
 from stelvio.aws.s3.s3 import Bucket
 from stelvio.component import Component, ComponentRegistry, resource_name
-from stelvio.dns import DnsProviderNotConfiguredError, Record
+from stelvio.dns import Record, require_dns_provider
 from stelvio.provider import ProviderStore
 
 if TYPE_CHECKING:
@@ -122,14 +122,13 @@ class Router(Component[RouterResources, RouterCustomizationDict]):
         # Truthy check: "" keeps meaning "no domain", e.g. `os.getenv("DOMAIN", "")`.
         if custom_domain:
             validate_domain_name(custom_domain, field_name="custom_domain", wildcard=True)
+            require_dns_provider(custom_domain, self)
             ComponentRegistry.claim_domain(custom_domain, self)
 
     def _create_resources(self) -> RouterResources:
         # Create ACM Validated Domain if custom domain is provided
         acm_validated_domain = None
         if self.custom_domain:
-            if context().dns is None:
-                raise DnsProviderNotConfiguredError("DNS not configured.")
             # CloudFront requires ACM certificates in us-east-1
             acm_validated_domain = AcmValidatedDomain(
                 f"{self.name}-acm-validated-domain",
