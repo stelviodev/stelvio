@@ -207,19 +207,9 @@ As of now, Stelvio supports the following components as origins for the CloudFro
 
 ## Use with custom domains
 
-If you're using the `custom_domain` argument for the `Router` component, keep in mind that this might conflict with existing custom domain settings on the origin components.
+`custom_domain` needs a [DNS provider](../../concepts/dns.md#configuring-a-dns-provider).
 
-For example, if you have set a custom domain on your API Gateway like in the following example, the same custom domain must not be used for the `Router` component:
-
-```python
-api = RestApi("MyApi", domain_name="example.com")
-api.route("GET", "/", "functions/api.handler")
-
-router = Router("MyRouter", custom_domain="example.com")
-router.route("/api", api)
-```
-
-It is however possible to use different sub-domains on components used by the `Router` like so:
+The `Router` and its origins can't use the same domain: [one domain serves one component](../../concepts/dns.md#one-domain-one-component). An API can have a domain of its own:
 
 ```python
 api = RestApi("MyApi", domain_name="api.example.com")
@@ -234,7 +224,7 @@ router.route("/api", api)
 
 | Parameter       | Description                                                                                                                                            |
 | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `custom_domain` | The custom domain name for router endpoint. If provided, a DNS record will be created for the CloudFront router. Optional. A `str`. |
+| `custom_domain` | The custom domain name for router endpoint. If provided, a DNS record will be created for the CloudFront router. Requires a DNS provider. Optional. A `str`. |
 
 ## Customization
 

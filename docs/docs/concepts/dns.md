@@ -40,6 +40,8 @@ Replace `"your-cloudflare-zone-id"` with your actual Cloudflare zone ID.
 
 Once configured, components that support custom domains (API Gateway, CloudFront, Cognito, AppSync, Email and others) use this provider automatically. You don't need to wire it up per resource.
 
+Without a DNS provider, a component with a custom domain fails when you define it. `Email` can [bring its own](#per-component-dns-override).
+
 ## Using a custom domain
 
 With a DNS provider configured, you can set a custom domain on any supporting component just by passing `domain_name`. For example, with REST API Gateway:
@@ -65,6 +67,21 @@ def run() -> None:
 ```
 
 See [REST API Custom Domains](../components/aws/rest-api.md#custom-domains) and [HTTP API Custom Domains](../components/aws/http-api.md#custom-domains) for more details.
+
+### One domain, one component
+
+Each component sets up its domain in AWS for itself, so two components can't use the same one. The second fails when you define it:
+
+```text
+ValueError: Domain 'app.example.com' is already used by Router 'web'; RestApi 'api' can't use it too.
+```
+
+To serve more than one thing on a domain:
+
+- **A `Bucket`, a `RestApi` or `HttpApi`, and Functions:** put the domain on a [Router](../components/aws/cloudfront-router.md) and give each one a path. A Router doesn't take an `S3StaticWebsite`: for a static site, use a `Bucket` and upload the files yourself.
+- **Several HTTP APIs, or several WebSocket APIs:** pass the same [`ApiDomain`](../components/aws/http-api.md#custom-domains) to each. AWS doesn't let an HTTP API and a WebSocket API [share a domain](https://docs.aws.amazon.com/apigateway/latest/developerguide/rest-api-mappings.html).
+
+An `Email` sender domain doesn't count: it can be the same as another component's domain.
 
 ## Per-component DNS override
 

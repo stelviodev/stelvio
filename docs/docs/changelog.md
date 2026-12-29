@@ -14,7 +14,7 @@
 - **`stlv dev` matches the deployed Lambda.** `context.function_name` and the `AWS_LAMBDA_*` env vars are set, and a request waits for the Function's `timeout` (up to 25 s), not 16 s.
 - **Router rejects route paths it routed wrong.** `/api/`, `api` or a `?` deployed but routed wrong. Use `/api`, `/api/*` or `/*`. A route that an earlier route always catches (`/api` next to `/api*`) is rejected too. A `*` mid-path (`/images/*.jpg`) now works for a Bucket too.
 - **Adding a Router route no longer touches the other routes' resources.** Before, a new `/static/*` could leave a bucket route at 403. Existing stacks: deploy once with routes unchanged first. If a route must change in that deploy, see [Upgrading](components/aws/cloudfront-router.md#upgrading-an-existing-router).
-- **A Bucket or Function in two Routers, or two components on one domain, fail when defined.** Before, a Bucket in two Routers could deploy with one Router answering 403; the other cases failed at preview with a duplicate URN, or the deploy failed halfway with CloudFront's `CNAMEAlreadyExists` after the certificates existed. To serve several HTTP or WebSocket APIs on one domain, pass one `ApiDomain` to each.
+- **A Bucket or Function in two Routers, two components on one domain, or a custom domain with no DNS provider, fail when defined.** Before, a Bucket in two Routers could deploy with one Router answering 403; the other cases failed at preview, or halfway through the deploy after the certificates existed. To serve several HTTP APIs, or several WebSocket APIs, on one domain, pass the same `ApiDomain` to each.
 - **A `CloudFrontDistribution` with a long name deploys.** Its origin access control name is now shortened with a hash to fit the 64-character limit.
 
 ### Breaking Changes
