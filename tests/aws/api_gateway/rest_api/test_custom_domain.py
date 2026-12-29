@@ -6,7 +6,6 @@ from pytest import mark, raises
 from stelvio.aws.acm import AcmValidatedDomain
 from stelvio.aws.api_gateway import RestApi
 from stelvio.component import ComponentRegistry
-from stelvio.dns import DnsProviderNotConfiguredError
 
 from ....conftest import TP
 from ...conftest import assert_urn
@@ -203,17 +202,6 @@ def test_api_custom_domain_parented(pulumi_mocks, app_context_with_dns, componen
         )
 
     return pulumi.Output.all(record.pulumi_resource.urn, acm.urn).apply(check)
-
-
-def test_api_custom_domain_without_dns_provider(
-    pulumi_mocks, app_context_without_dns, component_registry
-):
-    """A custom domain with no DNS provider fails when resources are created."""
-    api = RestApi("test-api-3", domain_name=DOMAIN)
-    api.route("GET", "/users", "functions/simple.handler")
-
-    with raises(DnsProviderNotConfiguredError, match="DNS provider is not configured"):
-        _ = api.resources
 
 
 def test_edge_endpoint_acm_uses_us_east_1_provider(

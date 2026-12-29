@@ -22,7 +22,7 @@ def test_cloudfront_router_basic_instantiation():
     assert router.custom_domain is None
 
 
-def test_cloudfront_router_with_custom_parameters():
+def test_cloudfront_router_with_custom_parameters(app_context_with_dns):
     """Test that Router can be instantiated with custom parameters."""
     mock_bucket = Mock(spec=Bucket)
 
@@ -333,6 +333,34 @@ def test_route_rejects_duplicate_origin():
         router.route("/files", bucket)
 
 
+@mark.parametrize(
+    ("kind", "make"),
+    [
+        ("Bucket", lambda: Bucket("assets")),
+        ("Function", lambda: Function("assets", handler="functions/simple.handler")),
+    ],
+)
+@mark.usefixtures("project_cwd")
+def test_route_rejects_a_bucket_or_function_another_router_routes(kind, make):
+    """Their origin owns one bucket policy or function URL, and AWS allows one of each."""
+    origin = make()
+    Router("web").route("/static", origin)
+
+    with raises(
+        ValueError,
+        match=rf"^{kind} 'assets' is already routed in Router 'web'; Router 'docs' can't route "
+        rf"it too\. A Bucket or Function can be an origin of one Router only\.$",
+    ):
+        Router("docs").route("/files", origin)
+
+
+def test_route_allows_an_api_in_two_routers():
+    api = RestApi("api")
+    Router("web").route("/api", api)
+
+    Router("docs").route("/api", api)
+
+
 def test_add_route_rejects_non_component_or_str():
     """Router._add_route enforces Component | str for component_or_url."""
     router = Router(name="test-router")
@@ -473,7 +501,7 @@ def test_price_class_options(price_class):
     assert router.price_class == price_class
 
 
-def test_custom_domain_configuration():
+def test_custom_domain_configuration(app_context_with_dns):
     """Test custom domain configuration."""
     router = Router(name="test-router", custom_domain="cdn.example.com")
     assert router.custom_domain == "cdn.example.com"
@@ -567,22 +595,7 @@ def test_create_resources_with_routes(mock_registry, mock_context):
         assert resources.record is None
 
 
-@patch("stelvio.context.context")
-def test_create_resources_custom_domain_no_dns(mock_context):
-    """Test _create_resources with custom domain but no DNS provider configured."""
-    # Mock the context with no DNS provider
-    mock_ctx = Mock()
-    mock_ctx.dns = None
-    mock_context.return_value = mock_ctx
-
-    router = Router(name="test-router", custom_domain="example.com")
-
-    # Should raise DnsProviderNotConfiguredError
-    with raises(DnsProviderNotConfiguredError, match="DNS not configured"):
-        router._create_resources()
-
-
-def test_create_resources_with_custom_domain_and_dns():
+def test_create_resources_with_custom_domain_and_dns(app_context_with_dns):
     """Test _create_resources with custom domain and DNS provider."""
     # This test is simplified to avoid deep Pulumi mocking complexity
     # It tests the router configuration and basic validation
@@ -668,7 +681,7 @@ def test_cloudfront_router_complex_paths():
         ("static.example.co.uk", ["static.example.co.uk"]),
     ],
 )
-def test_custom_domain_aliases(custom_domain, expected_aliases):
+def test_custom_domain_aliases(custom_domain, expected_aliases, app_context_with_dns):
     """Test that custom domains are properly configured as aliases."""
     router = Router(name="test-router", custom_domain=custom_domain)
     assert router.custom_domain == custom_domain

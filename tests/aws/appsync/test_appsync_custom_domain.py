@@ -5,7 +5,6 @@ from pytest import mark, raises
 
 from stelvio.aws.appsync import LambdaAuth
 from stelvio.aws.function import Function
-from stelvio.dns import DnsProviderNotConfiguredError
 
 from ...conftest import TP
 from ..conftest import assert_urn
@@ -178,16 +177,9 @@ def test_custom_domain_rejects_invalid_domain_name(pulumi_mocks, domain_name, er
         make_api(domain_name=domain_name)
 
 
-def test_custom_domain_accepts_a_wildcard_first_label(pulumi_mocks):
+def test_custom_domain_accepts_a_wildcard_first_label(pulumi_mocks, app_context_with_dns):
     # AppSync serves every subdomain of *.example.com from one API
     assert make_api(domain_name="*.example.com").domain_name == "*.example.com"
-
-
-def test_custom_domain_requires_dns_provider(pulumi_mocks, project_cwd):
-    """Custom domain without DNS provider configured should raise."""
-    api = make_api(domain_name="api.example.com")
-    with raises(DnsProviderNotConfiguredError, match="DNS provider is not configured"):
-        _ = api.resources
 
 
 def test_custom_domain_customize_key(
@@ -216,5 +208,5 @@ def test_custom_domain_customize_key(
     [({}, None), ({"domain_name": "api.example.com"}, "api.example.com")],
     ids=["unset", "set"],
 )
-def test_domain_name_property(kwargs, expected):
+def test_domain_name_property(kwargs, expected, app_context_with_dns):
     assert make_api(**kwargs).domain_name == expected

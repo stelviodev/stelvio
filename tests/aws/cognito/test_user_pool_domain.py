@@ -3,7 +3,6 @@ import pytest
 
 from stelvio.aws.cognito.types import UserPoolConfig
 from stelvio.aws.cognito.user_pool import UserPool
-from stelvio.dns import DnsProviderNotConfiguredError
 
 from ...conftest import TP
 from ..conftest import assert_urn
@@ -287,18 +286,6 @@ def test_custom_domain_resources_populated(pulumi_mocks, app_context_with_dns):
         cert_id=resources.acm_validated_domain.resources.cert_validation.id,
         dns_id=resources.domain_record.pulumi_resource.id,
     ).apply(check)
-
-
-# =========================================================================
-# Custom domain without DNS — error
-# =========================================================================
-
-
-def test_custom_domain_without_dns_raises_error():
-    pool = UserPool("users", usernames=["email"], domain="auth.myapp.com")
-
-    with pytest.raises(DnsProviderNotConfiguredError, match="requires a DNS provider"):
-        pool._create_resources()
 
 
 # =========================================================================

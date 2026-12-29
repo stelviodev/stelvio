@@ -17,8 +17,8 @@ from stelvio.aws.cloudfront.origins.components.url import Url, url_origin_name
 from stelvio.aws.cloudfront.origins.registry import CloudfrontAdapterRegistry
 from stelvio.aws.function import Function, FunctionUrlConfig, FunctionUrlConfigDict
 from stelvio.aws.s3.s3 import Bucket
-from stelvio.component import Component, resource_name
-from stelvio.dns import DnsProviderNotConfiguredError, Record
+from stelvio.component import Component, ComponentRegistry, resource_name
+from stelvio.dns import Record, require_dns_provider
 from stelvio.provider import ProviderStore
 
 if TYPE_CHECKING:
@@ -67,6 +67,20 @@ def _same_origin(existing: Component | str, new: Component | str) -> bool:
     return existing == new
 
 
+def _check_routed_once(router: Router, component: Component) -> None:
+    # Their origin owns one bucket policy or function URL; AWS allows one of each.
+    if not isinstance(component, Bucket | Function):
+        return
+    for other in ComponentRegistry.instances_of(Router):
+        if any(r.component is component for r in other.routes):
+            kind = type(component).__name__
+            raise ValueError(
+                f"{kind} '{component.name}' is already routed in Router '{other.name}'; "
+                f"Router '{router.name}' can't route it too. "
+                "A Bucket or Function can be an origin of one Router only."
+            )
+
+
 @final
 @dataclass(frozen=True)
 class RouterResources:
@@ -108,13 +122,13 @@ class Router(Component[RouterResources, RouterCustomizationDict]):
         # Truthy check: "" keeps meaning "no domain", e.g. `os.getenv("DOMAIN", "")`.
         if custom_domain:
             validate_domain_name(custom_domain, field_name="custom_domain", wildcard=True)
+            require_dns_provider(custom_domain, self)
+            ComponentRegistry.claim_domain(custom_domain, self)
 
     def _create_resources(self) -> RouterResources:
         # Create ACM Validated Domain if custom domain is provided
         acm_validated_domain = None
         if self.custom_domain:
-            if context().dns is None:
-                raise DnsProviderNotConfiguredError("DNS not configured.")
             # CloudFront requires ACM certificates in us-east-1
             acm_validated_domain = AcmValidatedDomain(
                 f"{self.name}-acm-validated-domain",
@@ -324,6 +338,7 @@ class Router(Component[RouterResources, RouterCustomizationDict]):
                 f"accessed directly via their Function URL, not through CloudFront Router. "
                 f"Remove the 'url' parameter from the Function to make it Router-compatible."
             )
+        _check_routed_once(self, route.component)
         self.routes.append(route)
 
     def _check_routes_reachable(self) -> None:

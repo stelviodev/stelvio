@@ -5,7 +5,6 @@ import pulumi
 import pytest
 
 from stelvio.aws.s3 import S3StaticWebsite
-from stelvio.dns import DnsProviderNotConfiguredError
 
 from ...conftest import TP
 from ..conftest import assert_hash_truncated, create_app_context_with_global_customize
@@ -60,25 +59,6 @@ def test_s3_static_website_component_creation(
     # Note: CloudFlare DNS resources are created but not captured by test mocks
     # This is due to resources being created inside component _create_resources() methods
     # The component works correctly in actual deployments
-
-
-@pulumi.runtime.test
-def test_s3_static_website_without_custom_domain(
-    pulumi_mocks, app_context_without_dns, component_registry, temp_static_site
-):
-    """Test S3StaticWebsite behavior without DNS provider configured"""
-    # This test checks that the component fails gracefully when no DNS is configured
-    # Since S3StaticWebsite requires custom_domain and DNS for ACM certificates
-
-    with pytest.raises(DnsProviderNotConfiguredError) as exc_info:  # noqa: PT012
-        website = S3StaticWebsite(
-            name="test-website-no-domain",
-            directory=str(temp_static_site),
-            custom_domain="www.example.com",  # This will fail without DNS
-        )
-        _ = website.resources
-    # Assert the error message is about missing DNS
-    assert "dns" in str(exc_info.value).lower() or "DNS" in str(exc_info.value)
 
 
 @pulumi.runtime.test

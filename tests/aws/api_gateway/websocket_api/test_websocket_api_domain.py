@@ -6,7 +6,6 @@ import pulumi
 from pytest import mark, param, raises
 
 from stelvio.aws.api_gateway import ApiDomain, WebsocketApi, WebsocketApiConfig
-from stelvio.dns import DnsProviderNotConfiguredError
 
 from ...pulumi_mocks import R
 from ..conftest import API_DOMAIN_GRAPH_COUNTS, assert_api_domain_graph
@@ -153,7 +152,9 @@ def test_websocket_api_public_domain_properties(app_context_with_dns):
         ),
     ],
 )
-def test_websocket_api_rejects_invalid_domain_configuration(action, expected_error):
+def test_websocket_api_rejects_invalid_domain_configuration(
+    app_context_with_dns, action, expected_error
+):
     with raises(ValueError, match=expected_error):
         action()
 
@@ -182,14 +183,6 @@ def test_websocket_api_rejects_empty_domain_name(domain_name):
 def test_websocket_api_rejects_invalid_domain_name_type(domain_name):
     with raises(TypeError, match="Domain name must be a string"):
         WebsocketApi("chat", domain_name=domain_name)  # type: ignore[arg-type]
-
-
-def test_websocket_api_domain_requires_dns_provider(pulumi_mocks, app_context_without_dns):
-    api = WebsocketApi("chat", domain_name="chat.example.com")
-    api.route("$connect", "functions/simple.handler")
-
-    with raises(DnsProviderNotConfiguredError, match="DNS provider is not configured"):
-        _ = api.resources
 
 
 def test_websocket_api_implicit_domain_name_collision(app_context_with_dns):

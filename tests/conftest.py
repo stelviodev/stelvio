@@ -90,6 +90,7 @@ def clean_registries():
     WebsocketHandlers._handlers.clear()
     ComponentRegistry._instances.clear()
     ComponentRegistry._registered_names.clear()
+    ComponentRegistry._domains.clear()
     ComponentRegistry._user_link_creators.clear()
     ProviderStore.reset()
     _PRELOADED_APP_CONFIGS.clear()

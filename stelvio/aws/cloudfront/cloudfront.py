@@ -9,8 +9,8 @@ import pulumi_aws
 from stelvio import context
 from stelvio.aws.acm import AcmValidatedDomain, AcmValidatedDomainCustomizationDict
 from stelvio.aws.api_gateway.validators import url_domain, validate_domain_name
-from stelvio.component import Component
-from stelvio.dns import DnsProviderNotConfiguredError
+from stelvio.component import Component, ComponentRegistry, resource_name
+from stelvio.dns import require_dns_provider
 from stelvio.provider import ProviderStore
 
 if TYPE_CHECKING:
@@ -97,14 +97,16 @@ class CloudFrontDistribution(
         # Truthy check: "" keeps meaning "no domain", e.g. `os.getenv("DOMAIN", "")`.
         if custom_domain:
             validate_domain_name(custom_domain, field_name="custom_domain", wildcard=True)
+            require_dns_provider(custom_domain, self)
+            # A child's domain is its parent's, already claimed.
+            if parent is None:
+                ComponentRegistry.claim_domain(custom_domain, self)
         self.function_associations = function_associations or []
 
     def _create_resources(self) -> CloudFrontDistributionResources:
         # Create ACM Validated Domain if custom domain is provided
         acm_validated_domain = None
         if self.custom_domain:
-            if context().dns is None:
-                raise DnsProviderNotConfiguredError("DNS not configured.")
             # CloudFront requires ACM certificates in us-east-1
             acm_validated_domain = AcmValidatedDomain(
                 f"{self.name}-acm-validated-domain",
@@ -117,7 +119,7 @@ class CloudFrontDistribution(
 
         # Create Origin Access Control for S3
         origin_access_control = pulumi_aws.cloudfront.OriginAccessControl(
-            context().prefix(f"{self.name}-oac"),
+            resource_name(self.name, limit=64, suffix="-oac"),
             **self._customizer(
                 "origin_access_control",
                 {},

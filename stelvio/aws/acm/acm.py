@@ -7,7 +7,7 @@ import pulumi_aws
 
 from stelvio import context
 from stelvio.component import Component
-from stelvio.dns import DnsProviderNotConfiguredError, Record
+from stelvio.dns import Record, require_dns_provider
 from stelvio.provider import ProviderStore
 
 if TYPE_CHECKING:
@@ -53,17 +53,11 @@ class AcmValidatedDomain(
             customize=customize,
             parent=parent,
         )
+        require_dns_provider(domain_name, self)
         self._domain_name = domain_name
         self._region = region
 
     def _create_resources(self) -> AcmValidatedDomainResources:
-        dns = context().dns
-        if dns is None:
-            raise DnsProviderNotConfiguredError(
-                "DNS provider is not configured in the context. "
-                "Please set up a DNS provider to use custom domains."
-            )
-
         cross_region_provider = (
             ProviderStore.aws_for_region(self._region) if self._region else None
         )
@@ -86,7 +80,7 @@ class AcmValidatedDomain(
 
         # 2 - Validate Certificate with DNS PROVIDER
         first_option = certificate.domain_validation_options.apply(lambda options: options[0])
-        validation_record = dns.create_record(
+        validation_record = context().dns.create_record(
             resource_name=context().prefix(f"{self.name}-certificate-validation-record"),
             name=first_option.apply(lambda opt: opt["resource_record_name"]),
             **self._customizer(

@@ -567,7 +567,7 @@ def test_websocket_api_url_uses_resolved_region_when_config_region_unset(
     ],
 )
 @pulumi.runtime.test
-def test_websocket_api_management_url(pulumi_mocks, kwargs, expected_url):
+def test_websocket_api_management_url(pulumi_mocks, app_context_with_dns, kwargs, expected_url):
     api = WebsocketApi("chat", **kwargs)
     management_url = api.management_url
     api.route("$connect", "functions/simple.handler")

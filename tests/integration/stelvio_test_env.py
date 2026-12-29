@@ -210,6 +210,7 @@ class StelvioTestEnv:
         """
         ComponentRegistry._instances.clear()
         ComponentRegistry._registered_names.clear()
+        ComponentRegistry._domains.clear()
         ComponentRegistry._user_link_creators.clear()
         LinkPropertiesRegistry.reset()
         FunctionEnvVarsRegistry._functions_env_vars_map.clear()

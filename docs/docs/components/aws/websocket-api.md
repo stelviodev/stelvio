@@ -83,7 +83,7 @@ Available configuration options:
 | Option | Default | Description |
 |--------|---------|-------------|
 | `domain_name` | `None` | Custom domain name for an API-owned domain. Requires a DNS provider. Cannot be combined with `domain`. |
-| `domain` | `None` | Shared `ApiDomain` component for mapping multiple APIs to one domain. Cannot be combined with `domain_name`. |
+| `domain` | `None` | Shared `ApiDomain` component for mapping multiple WebSocket APIs to one domain. Cannot be combined with `domain_name`. |
 | `api_mapping_key` | `None` | Path segment for a custom domain mapping, such as `chat` or `ws/v1`. Requires `domain_name` or `domain`. |
 | `stage_name` | `"$default"` | WebSocket API stage name. Use `"$default"` or a name containing letters, numbers, hyphens, and underscores. The execute-api URL always includes the stage path (including `$default`). |
 | `route_selection_expression` | `"$request.body.action"` | Expression evaluated against each message to select a route key. For example, `$request.body.type` routes on a `type` field. |
@@ -241,7 +241,7 @@ Custom domains require a DNS provider configured on your Stelvio app. See the
 shared `ApiDomain`, Stelvio creates the ACM certificate, validates it with DNS,
 creates the API Gateway domain, and publishes the DNS record.
 
-Pass a `domain` component when multiple APIs should share one domain. Each API
+Pass a `domain` component when multiple WebSocket APIs should share one domain. Each API
 on the shared domain must use a distinct `api_mapping_key`.
 
 ```python
