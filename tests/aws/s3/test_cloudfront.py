@@ -352,7 +352,7 @@ def test_custom_domain_rejected_at_definition(build, domain, error, match, pulum
 
 
 @pytest.mark.parametrize("build", _CUSTOM_DOMAIN_COMPONENTS)
-@pytest.mark.parametrize("domain", ["", None, "*.example.com", "app.example.com"])
+@pytest.mark.parametrize("domain", ["", None, "*.example.com", "static.example.co.uk"])
 def test_custom_domain_accepted(build, domain, pulumi_mocks):
     assert build(domain).custom_domain == domain
 
