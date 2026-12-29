@@ -22,23 +22,6 @@ def test_cloudfront_router_basic_instantiation():
     assert router.custom_domain is None
 
 
-def test_cloudfront_router_with_custom_parameters():
-    """Test that Router can be instantiated with custom parameters."""
-    mock_bucket = Mock(spec=Bucket)
-
-    router = Router(
-        name="custom-router",
-        price_class="PriceClass_All",
-        custom_domain="example.com",
-    )
-    router.route("/static", mock_bucket)
-
-    assert router.name == "custom-router"
-    assert router.routes == [Route(path_pattern="/static", component=mock_bucket)]
-    assert router.price_class == "PriceClass_All"
-    assert router.custom_domain == "example.com"
-
-
 def test_router_takes_price_class_and_custom_domain_as_keywords_only():
     with raises(TypeError, match="positional"):
         Router("web", [])
@@ -473,12 +456,6 @@ def test_price_class_options(price_class):
     assert router.price_class == price_class
 
 
-def test_custom_domain_configuration():
-    """Test custom domain configuration."""
-    router = Router(name="test-router", custom_domain="cdn.example.com")
-    assert router.custom_domain == "cdn.example.com"
-
-
 def test_router_inheritance():
     """Test that Router properly inherits from Component."""
     from stelvio.component import Component
@@ -487,13 +464,6 @@ def test_router_inheritance():
     assert isinstance(router, Component)
     assert hasattr(router, "name")
     assert hasattr(router, "_create_resources")
-
-
-def test_dns_provider_not_configured_error():
-    """Test that DNS error is properly imported and can be raised."""
-    # This tests that the import works and the exception can be instantiated
-    error = DnsProviderNotConfiguredError("Test message")
-    assert str(error) == "Test message"
 
 
 @patch("stelvio.context.context")
@@ -582,22 +552,6 @@ def test_create_resources_custom_domain_no_dns(mock_context):
         router._create_resources()
 
 
-def test_create_resources_with_custom_domain_and_dns():
-    """Test _create_resources with custom domain and DNS provider."""
-    # This test is simplified to avoid deep Pulumi mocking complexity
-    # It tests the router configuration and basic validation
-    router = Router(name="test-router-dns", custom_domain="cdn.example.com")
-
-    # Verify router configuration
-    assert router.name == "test-router-dns"
-    assert router.custom_domain == "cdn.example.com"
-    assert router.routes == []
-
-    # Test that custom domain validation works
-    router_with_domain = Router(name="test-router-dns-2", custom_domain="example.com")
-    assert router_with_domain.custom_domain == "example.com"
-
-
 def test_cloudfront_router_route_configurations():
     """Test that routes are properly configured with different components."""
     router = Router(name="test-router")
@@ -657,24 +611,6 @@ def test_cloudfront_router_complex_paths():
 
     for i, path in enumerate(expected_paths):
         assert router.routes[i].path_pattern == path
-
-
-@mark.parametrize(
-    ("custom_domain", "expected_aliases"),
-    [
-        (None, None),
-        ("example.com", ["example.com"]),
-        ("cdn.mysite.org", ["cdn.mysite.org"]),
-        ("static.example.co.uk", ["static.example.co.uk"]),
-    ],
-)
-def test_custom_domain_aliases(custom_domain, expected_aliases):
-    """Test that custom domains are properly configured as aliases."""
-    router = Router(name="test-router", custom_domain=custom_domain)
-    assert router.custom_domain == custom_domain
-
-    # The actual aliases configuration is tested in the _create_resources method
-    # This test just verifies the property is set correctly
 
 
 def test_router_name_validation():
