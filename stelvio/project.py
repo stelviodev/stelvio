@@ -1,6 +1,9 @@
 import logging
 import re
+import sys
 import unicodedata
+from collections.abc import Iterator
+from contextlib import contextmanager
 from functools import cache
 from pathlib import Path
 
@@ -25,6 +28,20 @@ def get_project_root() -> Path:
     raise StelvioProjectError(
         "No Stelvio project found. Run 'stlv init' to create a new project in this directory."
     )
+
+
+@contextmanager
+def project_root_on_sys_path() -> Iterator[None]:
+    """For running the user's app code: the `stlv` script puts its own folder on sys.path, not
+    the project. Not left on for the whole process, because a dev mode handler could then import
+    project files its Lambda doesn't have.
+    """
+    original_sys_path = list(sys.path)
+    sys.path.insert(0, str(get_project_root()))
+    try:
+        yield
+    finally:
+        sys.path = original_sys_path
 
 
 @cache

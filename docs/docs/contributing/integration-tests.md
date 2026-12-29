@@ -37,7 +37,8 @@ def test_queue_subscribe(stelvio_env, project_dir):
 exported automatically: call the `export_*` helper from `export_helpers.py` for every resource
 you assert on, that dict is your only handle on what AWS created. Keys are
 `{component}_{name}_{field}`; check `export_helpers.py` for the exact key. `project_dir` is a
-temp project with `handlers/` copied in — needed whenever the test deploys a Function.
+temp project with `handlers/` copied in. `stelvio_env` brings it, since every deploy looks up the project root; name it only to
+use the path.
 
 ## Asserting
 

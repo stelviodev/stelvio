@@ -732,7 +732,9 @@ def _evict_project_modules(project_root: Path) -> None:
         for p in (f"{sys.prefix}{os.sep}", f"{get_stelvio_lib_root()}{os.sep}")
         if p.startswith(root)
     )
-    for name, module in list(sys.modules.items()):
+    # Reversed, so `infra.storage` goes before `infra`: without an `__init__.py`, reading its
+    # `__path__` looks the parent up in sys.modules
+    for name, module in sorted(sys.modules.items(), reverse=True):
         path = getattr(module, "__file__", None) or next(
             iter(getattr(module, "__path__", None) or []), None
         )
