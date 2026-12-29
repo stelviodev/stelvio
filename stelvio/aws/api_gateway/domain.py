@@ -54,7 +54,7 @@ class ApiDomain(Component[ApiDomainResources, ApiDomainCustomizationDict]):
 
     _domain_name: str
     _certificate_arn: str | None
-    _registered_mappings: dict[str | None, str]
+    _apis_by_mapping_key: dict[str | None, Component[Any, Any]]
 
     def __init__(  # noqa: PLR0913
         self,
@@ -83,7 +83,7 @@ class ApiDomain(Component[ApiDomainResources, ApiDomainCustomizationDict]):
             )
         self._domain_name = domain_name
         self._certificate_arn = certificate_arn
-        self._registered_mappings = {}
+        self._apis_by_mapping_key = {}
 
     @property
     def domain_name(self) -> str:
@@ -99,17 +99,26 @@ class ApiDomain(Component[ApiDomainResources, ApiDomainCustomizationDict]):
             lambda cfg: cfg["target_domain_name"]
         )
 
-    def register_mapping(self, api_name: str, mapping_key: str | None) -> None:
-        """Register an ApiMapping key against this domain. Raises on duplicate."""
-        if mapping_key in self._registered_mappings:
-            existing = self._registered_mappings[mapping_key]
+    def _claim_mapping_key(self, api: Component[Any, Any], mapping_key: str | None) -> None:
+        """Claim a mapping key for an API. Raises on a taken key or a mix AWS refuses."""
+        # https://docs.aws.amazon.com/apigateway/latest/developerguide/websocket-api-mappings.html
+        for other in self._apis_by_mapping_key.values():
+            if type(other) is not type(api):
+                raise ValueError(
+                    f"{type(api).__name__} '{api.name}' can't use the domain "
+                    f"'{self._domain_name}': {type(other).__name__} '{other.name}' already uses "
+                    "it, and AWS doesn't allow HTTP and WebSocket APIs on one domain. "
+                    "Give one of them a different domain."
+                )
+        if mapping_key in self._apis_by_mapping_key:
+            existing = self._apis_by_mapping_key[mapping_key].name
             key_str = repr(mapping_key) if mapping_key else "(root)"
             raise ValueError(
                 f"Duplicate api_mapping_key {key_str} for domain '{self._domain_name}': "
                 f"already registered by API '{existing}', "
-                f"cannot also register API '{api_name}'"
+                f"cannot also register API '{api.name}'"
             )
-        self._registered_mappings[mapping_key] = api_name
+        self._apis_by_mapping_key[mapping_key] = api
 
     def _create_resources(self) -> ApiDomainResources:
         dns = context().dns

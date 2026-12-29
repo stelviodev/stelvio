@@ -174,6 +174,10 @@ class HttpApi(
         self._default_auth = None
 
         self._config = parse_config(HttpApiConfig, config, opts)
+        if self._config.domain is not None:
+            self._config.domain._claim_mapping_key(  # noqa: SLF001
+                self, self._config.api_mapping_key
+            )
 
     @property
     def domain_name(self) -> str | None:
@@ -705,7 +709,6 @@ class HttpApi(
         stage: apigatewayv2.Stage,
         domain: ApiDomain,
     ) -> apigatewayv2.ApiMapping:
-        domain.register_mapping(self.name, self._config.api_mapping_key)
         return apigatewayv2.ApiMapping(
             context().prefix(f"{self.name}-api-mapping"),
             **self._customizer(

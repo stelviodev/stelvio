@@ -241,22 +241,17 @@ def test_websocket_api_disable_execute_api_endpoint(
     ],
     ids=["mapping_key", "root"],
 )
-@pulumi.runtime.test
 def test_websocket_api_domain_duplicate_mapping_raises(
-    pulumi_mocks, app_context_with_dns, mapping_key, expected_error
+    app_context_with_dns, mapping_key, expected_error
 ):
     domain = ApiDomain("shared", domain_name="chat.example.com")
     opts = {"domain": domain}
     if mapping_key is not None:
         opts["api_mapping_key"] = mapping_key
-    api1 = WebsocketApi("api-one", **opts)
-    api1.route("$connect", "functions/simple.handler")
-    api2 = WebsocketApi("api-two", **opts)
-    api2.route("$connect", "functions/simple.handler")
+    WebsocketApi("api-one", **opts)
 
-    _ = api1.resources
     with raises(ValueError, match=expected_error):
-        _ = api2.resources
+        WebsocketApi("api-two", **opts)
 
 
 def test_websocket_api_domain_distinct_mapping_keys_allowed(pulumi_mocks, app_context_with_dns):
