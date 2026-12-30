@@ -219,3 +219,42 @@ jobs:
     secrets:
       REPO_SPLIT_APP_ID: ${{ secrets.REPO_SPLIT_APP_ID }}
       REPO_SPLIT_APP_PRIVATE_KEY: ${{ secrets.REPO_SPLIT_APP_PRIVATE_KEY }}
+
+  linear-release:
+    name: Mark the Linear release as shipped
+    if: github.event_name == 'push'
+    needs: publish-pypi
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
+
+      - name: Version and previous tag
+        id: tag
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          # Linear releases carry no beta counter: it moves with every release, patches too.
+          echo "version=${VERSION%%b*}" >> "$GITHUB_OUTPUT"
+          # Without a base the action may scan only the tagged commit. Its own line, so a failure stops the job.
+          PREVIOUS=$(git describe --tags --abbrev=0 --match 'v*' "${GITHUB_REF_NAME}^")
+          echo "previous=${PREVIOUS}" >> "$GITHUB_OUTPUT"
+
+      - name: Add the merged issues
+        uses: linear/linear-release-action@v0
+        with:
+          access_key: ${{ secrets.LINEAR_ACCESS_KEY }}
+          command: sync
+          version: ${{ steps.tag.outputs.version }}
+          base_ref: ${{ steps.tag.outputs.previous }}
+
+      - name: Mark it released
+        uses: linear/linear-release-action@v0
+        with:
+          access_key: ${{ secrets.LINEAR_ACCESS_KEY }}
+          command: complete
+          version: ${{ steps.tag.outputs.version }}
+          links: ${{ github.ref_name }} on GitHub=https://github.com/${{ github.repository }}/releases/tag/${{ github.ref_name }}
